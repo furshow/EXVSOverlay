@@ -626,6 +626,7 @@ static DWORD WINAPI init_thread(LPVOID) {
     upd_startup(menu_enabled() && menu_auto_update() && split_player() <= 1);
     replay_init();     // replays on every machine (Replay\EXVSReplay.dll from the launcher; menu disabled too)
     training_init();   // Custom Training from the EXVS Launcher (works with the menu disabled too)
+    result_fix_init(); // online 1v1 results screen that never ends (menu disabled too)
     if (!menu_enabled()) { ov_log("overlay disabled in EXVSOverlay.ini (enabled=0)"); return 0; }
     focus_init();                         // keyboard / controller while the game isn't focused
     if (menu_hud_enabled()) hud_init();   // hide-HUD detours: early, before the game draws any HUD
@@ -652,6 +653,8 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
         GetModuleFileNameA(NULL, g_dir, MAX_PATH);
         char *s = strrchr(g_dir, '\\'); if (s) s[1] = 0;
         ov_log("---- EXVS Overlay %s loaded into %s (pid %lu)", OVERLAY_VERSION, exe, GetCurrentProcessId());
+        char ini[MAX_PATH]; snprintf(ini, sizeof(ini), "%sEXVSOverlay.ini", g_dir);
+        det_apply((unsigned char *)GetModuleHandleW(NULL), GetPrivateProfileIntA("Overlay", "fpfix_fma3", 1, ini) != 0);   // before the game's code runs; menu disabled too
 
         HANDLE t = CreateThread(NULL, 0, init_thread, NULL, 0, NULL);
         if (t) CloseHandle(t);

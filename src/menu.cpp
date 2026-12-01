@@ -1475,6 +1475,7 @@ static void tab_about(void) {
     ImGui::TextWrapped("In-game menu for EXVSIB. It doesn't change any game files.");
     ImGui::TextWrapped("Settings: %sEXVSOverlay.ini", ov_dir());
     ImGui::TextWrapped("Log: %sEXVSOverlay.log", ov_dir());
+    ImGui::TextWrapped("Online sync fix (Intel / AMD): %s", det_status());
     hint("To remove it, delete xinput9_1_0.dll from the game folder (or turn it off in EXVS Launcher).");
     updates_section();
 
