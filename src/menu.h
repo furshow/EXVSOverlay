@@ -66,6 +66,10 @@ void training_note_start_blocked(const char *from);
 // replay.cpp (M1kou's replay patch: every machine keeps the match replay; loads Replay\EXVSReplay.dll)
 void replay_init(void);
 
+// result_fix.cpp (online 1v1 results screen that never ends: give up waiting on its finish HUD after ~10 s)
+void result_fix_init(void);
+int result_fix_count(void);   // times it had to step in this session
+
 // menu.cpp
 int menu_key_vk(const char *name);  // loader key name -> virtual key (0 = unknown)
 bool menu_keyboard_blocked(void);   // keyboard / mouse: menu open, not focused (option), or not this split player's
