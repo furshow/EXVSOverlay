@@ -3,6 +3,21 @@
 All notable changes to EXVS Overlay. The release workflow (.github/workflows/build-release.yml) uses the
 section of the released version as the release notes.
 
+## [1.2.7] - 2026-12-01
+### Online
+- **No more desyncs with players who use the community's "determinize" `XINPUT9_1_0.dll`.** The game uses the CPU's
+  approximate `rcpps` / `rsqrtps` in 1280 places, and Intel and AMD return different bits; that DLL replaces them with
+  exact 1/x and 1/sqrt(x). It has the same file name as the overlay, so installing the overlay removed it. The overlay
+  now does the same replacement itself (About tab and log show its state; menu disabled too). Exes with a `.fpfix`
+  section already have it but also turn FMA3 off, which changes a few math results; the overlay leaves FMA3 on, so players
+  with the overlay (either exe) and players with the DLL all calculate the same. `fpfix_fma3=0` in `EXVSOverlay.ini` undoes
+  that last part, to play with someone on a `.fpfix` exe without the overlay.
+- **Results screen no longer stays up forever after an online (Class Match G) 1v1.** The game's end-of-battle step
+  (`CSeqAcBattleSubFlow_Finish`) waits for one of its HUDs to report done, with no timeout, and after a WAN 1v1
+  that HUD never does: no rematch, no menu, only a restart helped. When that wait lasts ~10 s the overlay lets
+  the game go on (vtable slot of the lambda at RVA 0x1604528). Normal matches finish long before, so they don't
+  change. Works with the menu disabled too.
+
 ## [1.2.6] - 2026-11-23
 ### Custom Training
 - **NPCs work in every slot.** With an NPC (the game's CPU units, 9-digit ids) for you or one of the first 3 CPUs,
