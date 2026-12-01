@@ -653,6 +653,8 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
         GetModuleFileNameA(NULL, g_dir, MAX_PATH);
         char *s = strrchr(g_dir, '\\'); if (s) s[1] = 0;
         ov_log("---- EXVS Overlay %s loaded into %s (pid %lu)", OVERLAY_VERSION, exe, GetCurrentProcessId());
+        char ini[MAX_PATH]; snprintf(ini, sizeof(ini), "%sEXVSOverlay.ini", g_dir);
+        det_apply((unsigned char *)GetModuleHandleW(NULL), GetPrivateProfileIntA("Overlay", "fpfix_fma3", 1, ini) != 0);   // before the game's code runs; menu disabled too
 
         HANDLE t = CreateThread(NULL, 0, init_thread, NULL, 0, NULL);
         if (t) CloseHandle(t);

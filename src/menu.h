@@ -66,6 +66,10 @@ void training_note_start_blocked(const char *from);
 // replay.cpp (M1kou's replay patch: every machine keeps the match replay; loads Replay\EXVSReplay.dll)
 void replay_init(void);
 
+// determinize.cpp (online desyncs between CPUs: exact 1/x and 1/sqrt(x) instead of rcpps / rsqrtps)
+void det_apply(unsigned char *exe_base, bool fpfix_fma3);   // DllMain
+const char *det_status(void);
+
 // result_fix.cpp (online 1v1 results screen that never ends: give up waiting on its finish HUD after ~10 s)
 void result_fix_init(void);
 int result_fix_count(void);   // times it had to step in this session
