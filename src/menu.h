@@ -2,7 +2,7 @@
 #pragma once
 #include <windows.h>
 
-#define OVERLAY_VERSION "1.2.7"
+#define OVERLAY_VERSION "1.2.8"
 #define OVERLAY_WIDEN2_(x) L##x
 #define OVERLAY_WIDEN_(x) OVERLAY_WIDEN2_(x)
 #define OVERLAY_VERSION_W OVERLAY_WIDEN_(OVERLAY_VERSION)
@@ -66,19 +66,33 @@ void training_note_start_blocked(const char *from);
 // replay.cpp (M1kou's replay patch: every machine keeps the match replay; loads Replay\EXVSReplay.dll)
 void replay_init(void);
 
+// replay_upload.cpp (sends the replays saved on this PC to the card server)
+void replay_upload_init(void);
+int replay_upload_count(void);   // sent this session
+
 // determinize.cpp (online desyncs between CPUs: exact 1/x and 1/sqrt(x) instead of rcpps / rsqrtps)
 void det_apply(unsigned char *exe_base, bool fpfix_fma3);   // DllMain
 const char *det_status(void);
 
 // result_fix.cpp (online 1v1 results screen that never ends: give up waiting on its finish HUD after ~10 s)
 void result_fix_init(void);
+void drive_map_init(void);
 int result_fix_count(void);   // times it had to step in this session
 
+// volume.cpp (game volume through this process's Windows audio session)
+void vol_init(int pct, bool mute);   // pct -1: keep Windows' level until the menu sets one
+void vol_set(int pct, bool mute);
+bool vol_current(int *pct, bool *mute);   // level of the game's session (false until it has one)
+int vol_sessions(void);
+
 // menu.cpp
+int menu_volume(void);   // -1 = not set
+bool menu_mute(void);
 int menu_key_vk(const char *name);  // loader key name -> virtual key (0 = unknown)
 bool menu_keyboard_blocked(void);   // keyboard / mouse: menu open, not focused (option), or not this split player's
 bool menu_pad_blocked(void);        // controllers: menu open, or not focused (option; never in splitscreen)
 bool menu_auto_update(void);
+bool menu_upload_replays(void);
 int menu_upscale_mode(void);        // 0 off, 1 FSR 1
 float menu_upscale_sharpness(void);  // 0..1 (RCAS strength)
 void menu_load_config(void);

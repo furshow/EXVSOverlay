@@ -3,6 +3,29 @@
 All notable changes to EXVS Overlay. The release workflow (.github/workflows/build-release.yml) uses the
 section of the released version as the release notes.
 
+## [1.2.8] - 2026-12-01
+### Sound
+- **Game volume 0-100 and Mute in the new Sound tab.** It sets the game's own level in Windows (the same slider as
+  the volume mixer), so music, voices and effects change together and other apps keep theirs. It is saved in
+  `EXVSOverlay.ini` (`volume`, `mute`) and set again at every start, also with the menu disabled. Until you move it, the
+  overlay leaves the level Windows remembers for the game alone.
+### Live Monitor
+- **The Live Monitor downloads its EXVS Fes posters and Information pictures.** The game keeps that data on the
+  cabinet's `G:` drive. The loader only redirects `G:` / `F:` to the game folder when a file is opened, so making the
+  download's temp folder (`G:/27/download/temp/...`) failed on a PC and nothing was downloaded. The overlay maps
+  `G:` / `F:` the same way for the other file calls of the LM exe (make / check / move / copy / delete). It also opens
+  the LM's `G:` files itself: the loader made a folder out of any file name without an extension (the download's
+  progress file `temp0`), so the download could not start.
+- **LM downloads at any hour.** The LM only started them when "now + 9 hours" was before the shop's closing time, so
+  with no closing time set it fetched the posters only at night. A PC has no closing time: the overlay skips that check
+  in the LM's download manager.
+### Replays
+- **Replays saved on your PC reach the card server.** The server only sees the replays of the Live Monitor on its own
+  machine, so Class Match G and matches on another LM had no replay in Battle History. The overlay now sends the
+  replays of `replay_store` and `29\replay_store` (last 7 days) to `<card server>/ui/rank/replay`. The server keeps one
+  only when it belongs to a match of its history without a replay. Card servers without that address get nothing.
+  About > Replays (`upload_replays=0`) turns it off. A replay holds the names and chip ids of its players.
+
 ## [1.2.7] - 2026-12-01
 ### Online
 - **No more desyncs with players who use the community's "determinize" `XINPUT9_1_0.dll`.** The game uses the CPU's

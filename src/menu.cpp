@@ -45,12 +45,15 @@ struct Config {
     int up_mode = 0;               // 0 off, 1 AMD FSR 1 (read at startup: the swapchain is taken over then)
     float up_sharp = 0.8f;         // RCAS strength 0..1
     bool auto_update = true;       // check the GitHub releases when the game starts
+    bool upload_replays = true;    // send this PC's match replays to the card server
     bool fd_meter = false;         // Training: frame meter
     bool fd_bones = false;         // Training: live skeleton dots
     bool fd_hurt = false;          // Training: hurtboxes
     bool fd_hit = false;           // Training: hitboxes
     float fdm_x = -1, fdm_y = -1;  // frame meter position (fraction of the screen), -1 = bottom centre
     float menu_x = -1, menu_y = -1; // menu window position (fraction of the screen), -1 = centre
+    int volume = -1;               // game volume 0..100, -1 = not set (Windows' own per-app level is kept)
+    bool mute = false;
 };
 static Config cfg;
 static char ini_path[MAX_PATH];
@@ -98,6 +101,7 @@ static void save_config(void) {
     ini_set("upscaler", "%.0f", cfg.up_mode);
     ini_set("sharpness", "%.2f", cfg.up_sharp);
     ini_set("auto_update", "%.0f", cfg.auto_update);
+    ini_set("upload_replays", "%.0f", cfg.upload_replays);
     ini_set("frame_meter", "%.0f", cfg.fd_meter);
     ini_set("skeleton_view", "%.0f", cfg.fd_bones);
     ini_set("hurtboxes", "%.0f", cfg.fd_hurt);
@@ -106,6 +110,7 @@ static void save_config(void) {
     ini_set("frame_meter_y", "%.4f", cfg.fdm_y);
     ini_set("menu_x", "%.4f", cfg.menu_x);
     ini_set("menu_y", "%.4f", cfg.menu_y);
+    if (cfg.volume >= 0) { ini_set("volume", "%.0f", cfg.volume); ini_set("mute", "%.0f", cfg.mute); }
 }
 
 void menu_load_config(void) {
@@ -159,6 +164,7 @@ void menu_load_config(void) {
     ini_get_int("upscaler", &cfg.up_mode);
     ini_get_float("sharpness", &cfg.up_sharp);
     ini_get_bool("auto_update", &cfg.auto_update);
+    ini_get_bool("upload_replays", &cfg.upload_replays);
     ini_get_bool("frame_meter", &cfg.fd_meter);
     ini_get_bool("skeleton_view", &cfg.fd_bones);
     ini_get_bool("hurtboxes", &cfg.fd_hurt);
@@ -167,6 +173,9 @@ void menu_load_config(void) {
     if (cfg.fdm_x < 0 || cfg.fdm_x > 1 || cfg.fdm_y < 0 || cfg.fdm_y > 1) cfg.fdm_x = cfg.fdm_y = -1;
     ini_get_float("menu_x", &cfg.menu_x); ini_get_float("menu_y", &cfg.menu_y);
     if (cfg.menu_x < 0 || cfg.menu_x > 1 || cfg.menu_y < 0 || cfg.menu_y > 1) cfg.menu_x = cfg.menu_y = -1;
+    ini_get_int("volume", &cfg.volume);
+    ini_get_bool("mute", &cfg.mute);
+    if (cfg.volume < -1 || cfg.volume > 100) cfg.volume = -1;
     cfg.up_mode = cfg.up_mode == 1 ? 1 : 0;
     if (!(cfg.up_sharp >= 0.0f && cfg.up_sharp <= 1.0f)) cfg.up_sharp = 0.8f;
     if (GetEnvironmentVariableA("EXVSOVERLAY_TEST_UPSCALE", NULL, 0)) cfg.up_mode = 1;   // test host
@@ -182,9 +191,12 @@ void menu_load_config(void) {
 
 int menu_upscale_mode(void) { return cfg.up_mode; }
 bool menu_auto_update(void) { return cfg.auto_update; }
+bool menu_upload_replays(void) { return cfg.upload_replays; }
 float menu_upscale_sharpness(void) { return cfg.up_sharp; }
 
 bool menu_enabled(void) { return cfg.enabled; }
+int menu_volume(void) { return cfg.volume; }
+bool menu_mute(void) { return cfg.mute; }
 
 // ---------------------------------------------------------------------------------------------
 // State: open/close, timing, hotkeys
@@ -1288,6 +1300,24 @@ static void tab_display(void) {
     ImGui::SliderFloat("Menu opacity", &cfg.opacity, 0.5f, 1.0f, "%.2f");
 }
 
+static void tab_sound(void) {
+    section("Volume");
+    int pct = cfg.volume; bool mute = cfg.mute;
+    if (pct < 0 && !vol_current(&pct, &mute)) { pct = 100; mute = false; }   // not set yet: show Windows' level
+    ImGui::SetNextItemWidth(300.0f * base_scale);
+    if (ImGui::SliderInt("Game volume", &pct, 0, 100, "%d", ImGuiSliderFlags_AlwaysClamp)) {
+        cfg.volume = pct; cfg.mute = mute; vol_set(pct, mute);
+    }
+    if (ImGui::IsItemDeactivatedAfterEdit()) save_config();   // write the ini once the slider is let go
+    if (ImGui::Checkbox("Mute", &mute)) { cfg.volume = pct; cfg.mute = mute; vol_set(pct, mute); save_config(); }
+    ImGui::SameLine();
+    if (ImGui::Button("Back to 100")) { cfg.volume = 100; cfg.mute = false; vol_set(100, false); save_config(); }
+    hint("Music, voices and effects of this game only (the same level as the game's slider in the Windows volume mixer). "
+         "It is kept for the next start. Controller: hold left / right on the slider.");
+    if (vol_sessions() == 0)
+        ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.3f, 1.0f), "The game isn't playing sound yet: the level is set as soon as it starts.");
+}
+
 static void tab_graphics(void) {
     UpStatus st; up_status(&st);
     section("Upscaling - AMD FSR 1");
@@ -1477,6 +1507,11 @@ static void tab_about(void) {
     ImGui::TextWrapped("Log: %sEXVSOverlay.log", ov_dir());
     ImGui::TextWrapped("Online sync fix (Intel / AMD): %s", det_status());
     hint("To remove it, delete xinput9_1_0.dll from the game folder (or turn it off in EXVS Launcher).");
+    section("Replays");
+    if (ImGui::Checkbox("Send match replays to the card server", &cfg.upload_replays)) save_config();
+    hint("Replays saved on this PC (Class Match G, your own Live Monitor) go to the card server of config.ini, so its Battle History "
+         "can offer them. A replay holds the names and chip ids of its players, and anybody who can open that page can download it.");
+    if (replay_upload_count()) ImGui::Text("Sent this session: %d", replay_upload_count());
     updates_section();
 
     section("Credits");
@@ -1529,12 +1564,13 @@ void menu_draw(UINT w, UINT h) {
             }
         }
         // test host only: EXVSOVERLAY_TEST_TAB=display opens that tab, EXVSOVERLAY_TEST_RES=<ini value> saves it
-        static int test_init = 0; ImGuiTabItemFlags display_flags = 0, controls_flags = 0, graphics_flags = 0, about_flags = 0, training_flags = 0;
+        static int test_init = 0; ImGuiTabItemFlags display_flags = 0, controls_flags = 0, graphics_flags = 0, about_flags = 0, training_flags = 0, sound_flags = 0;
         if (!test_init) {
             test_init = 1; char v[16];
             if (GetEnvironmentVariableA("EXVSOVERLAY_TEST_TAB", v, sizeof(v)) && _stricmp(v, "display") == 0) display_flags = ImGuiTabItemFlags_SetSelected;
             if (GetEnvironmentVariableA("EXVSOVERLAY_TEST_TAB", v, sizeof(v)) && _stricmp(v, "controls") == 0) controls_flags = ImGuiTabItemFlags_SetSelected;
             if (GetEnvironmentVariableA("EXVSOVERLAY_TEST_TAB", v, sizeof(v)) && _stricmp(v, "graphics") == 0) graphics_flags = ImGuiTabItemFlags_SetSelected;
+            if (GetEnvironmentVariableA("EXVSOVERLAY_TEST_TAB", v, sizeof(v)) && _stricmp(v, "sound") == 0) sound_flags = ImGuiTabItemFlags_SetSelected;
             if (GetEnvironmentVariableA("EXVSOVERLAY_TEST_TAB", v, sizeof(v)) && _stricmp(v, "about") == 0) about_flags = ImGuiTabItemFlags_SetSelected;
             if (GetEnvironmentVariableA("EXVSOVERLAY_TEST_TAB", v, sizeof(v)) && _stricmp(v, "training") == 0) training_flags = ImGuiTabItemFlags_SetSelected;
             if (GetEnvironmentVariableA("EXVSOVERLAY_TEST_RES", v, sizeof(v))) {
@@ -1559,6 +1595,7 @@ void menu_draw(UINT w, UINT h) {
                 if (ImGui::BeginTabItem("Info")) { tab_info(w, h); ImGui::EndTabItem(); }
                 if (ImGui::BeginTabItem("Display", NULL, display_flags)) { tab_display(); ImGui::EndTabItem(); }
                 if (ImGui::BeginTabItem("Graphics", NULL, graphics_flags)) { tab_graphics(); ImGui::EndTabItem(); }
+                if (ImGui::BeginTabItem("Sound", NULL, sound_flags)) { tab_sound(); ImGui::EndTabItem(); }
                 if (ImGui::BeginTabItem("Controls", NULL, controls_flags)) { tab_controls(); ImGui::EndTabItem(); }
                 if (ImGui::BeginTabItem("Training", NULL, training_flags)) { tab_training(); ImGui::EndTabItem(); }
                 if (ImGui::BeginTabItem("About", NULL, about_flags)) { tab_about(); ImGui::EndTabItem(); }
