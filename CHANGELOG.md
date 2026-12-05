@@ -3,6 +3,14 @@
 All notable changes to EXVS Overlay. The release workflow (.github/workflows/build-release.yml) uses the
 section of the released version as the release notes.
 
+## [1.2.9] - 2026-12-04
+### Online
+- **The game no longer closes a couple of minutes after an online match on some PCs.** After the battle the game
+  reads the first (or last) record of a results list without checking that the list has any; some players get it
+  empty and the game closed (access violation at `vsac29_Release.exe+0x7C4F10`). The overlay patches that code so an
+  empty list counts as "the record isn't mine", like any other list where you aren't first. With records in the list
+  nothing changes. Works with the menu disabled too.
+
 ## [1.2.8] - 2026-12-01
 ### Sound
 - **Game volume 0-100 and Mute in the new Sound tab.** It sets the game's own level in Windows (the same slider as

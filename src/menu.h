@@ -2,7 +2,7 @@
 #pragma once
 #include <windows.h>
 
-#define OVERLAY_VERSION "1.2.8"
+#define OVERLAY_VERSION "1.2.9"
 #define OVERLAY_WIDEN2_(x) L##x
 #define OVERLAY_WIDEN_(x) OVERLAY_WIDEN2_(x)
 #define OVERLAY_VERSION_W OVERLAY_WIDEN_(OVERLAY_VERSION)
@@ -78,6 +78,9 @@ const char *det_status(void);
 void result_fix_init(void);
 void drive_map_init(void);
 int result_fix_count(void);   // times it had to step in this session
+
+// result_list_fix.cpp (game closing after an online match: empty results list read without a check)
+void result_list_fix_init(void);
 
 // volume.cpp (game volume through this process's Windows audio session)
 void vol_init(int pct, bool mute);   // pct -1: keep Windows' level until the menu sets one
