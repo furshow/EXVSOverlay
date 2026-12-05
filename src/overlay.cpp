@@ -628,6 +628,7 @@ static DWORD WINAPI init_thread(LPVOID) {
     replay_upload_init();   // sends this PC's replays to the card server (menu disabled too)
     training_init();   // Custom Training from the EXVS Launcher (works with the menu disabled too)
     result_fix_init(); // online 1v1 results screen that never ends (menu disabled too)
+    result_list_fix_init();   // game closing after an online match with an empty results list (menu disabled too)
     vol_init(menu_volume(), menu_mute());   // game volume from EXVSOverlay.ini (menu disabled too)
     drive_map_init();  // Live Monitor: G:/ F:/ for every file call, so its resource downloads work (menu disabled too)
     if (!menu_enabled()) { ov_log("overlay disabled in EXVSOverlay.ini (enabled=0)"); return 0; }
