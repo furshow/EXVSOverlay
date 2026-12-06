@@ -12,6 +12,14 @@ section of the released version as the release notes.
   its own). Tuning in EXVSOverlay.ini: `net_delay_min`, `net_delay_max`, `net_delay_stall`, `net_delay_raise`,
   `net_delay_lower` (frames). It also stops the test-mode debug `keyDelay` from replacing the start delay (some
   setups had 8, 9 or 12 frames there, fixed for the whole match). Idea from ServerOmega's exvs2-client; own code.
+- **Input redundancy (off by default, About tab or `net_redundancy=1`).** In battle each input goes to the other PCs
+  once, ~60 datagrams a second; when one is lost everybody waits for the game's retransmission (a freeze). With this
+  on, every datagram with an input also carries the earlier inputs the other PC hasn't confirmed yet (byte-for-byte
+  copies of the game's own messages, which the receiver already drops when it has them), so one lost packet costs
+  nothing. About 10 KB/s more upload. Only the sending side changes, so each PC can use it on its own. Tuning in
+  EXVSOverlay.ini: `net_redundancy_copies` (8), `net_redundancy_ms` (250), `net_redundancy_bytes` (512). Idea from
+  ServerOmega's exvs2-client; own code.
+- `net_trace=1` writes a read-only per-peer traffic log, `EXVSOverlay_net.log` (for testing the netcode).
 
 ## [1.2.9] - 2026-12-04
 ### Online

@@ -24,6 +24,7 @@
 #include "upscale.h"
 #include "netdelay.h"
 #include "nettrace.h"
+#include "netredund.h"
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
@@ -670,6 +671,14 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
             nd.raise_frames = (int)GetPrivateProfileIntA("Overlay", "net_delay_raise", nd.raise_frames, ini);
             nd.lower_frames = (int)GetPrivateProfileIntA("Overlay", "net_delay_lower", nd.lower_frames, ini);
             nd_apply((uint8_t *)GetModuleHandleW(NULL), nd);
+        }
+        {   // input redundancy (menu disabled too); before the trace so the trace logs the game's own datagrams
+            NetRedundConfig nr;
+            nr.enabled = GetPrivateProfileIntA("Overlay", "net_redundancy", 0, ini) != 0;
+            nr.copies = (int)GetPrivateProfileIntA("Overlay", "net_redundancy_copies", nr.copies, ini);
+            nr.max_age_ms = (int)GetPrivateProfileIntA("Overlay", "net_redundancy_ms", nr.max_age_ms, ini);
+            nr.max_bytes = (int)GetPrivateProfileIntA("Overlay", "net_redundancy_bytes", nr.max_bytes, ini);
+            netredund_init(nr);
         }
         if (GetPrivateProfileIntA("Overlay", "net_trace", 0, ini)) nettrace_init();   // read-only traffic trace
 

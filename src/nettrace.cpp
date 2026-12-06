@@ -201,8 +201,10 @@ int WSAAPI hook_recvfrom(SOCKET s, char *buf, int len, int flags, sockaddr *from
     return r;
 }
 
-// exe import table: ws2_32 ordinal (or name) -> our function; returns the previous pointer
-bool patch_iat(uint8_t *base, WORD ordinal, const char *name, void *hook, void **real) {
+}  // namespace
+
+// exe import table: ws2_32 ordinal (or name) -> our function; *real gets the previous pointer (also used by netredund)
+bool ov_patch_iat(uint8_t *base, WORD ordinal, const char *name, void *hook, void **real) {
     IMAGE_NT_HEADERS64 *nt = (IMAGE_NT_HEADERS64 *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
     IMAGE_DATA_DIRECTORY dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
     if (!dir.VirtualAddress) return false;
@@ -225,7 +227,6 @@ bool patch_iat(uint8_t *base, WORD ordinal, const char *name, void *hook, void *
     }
     return false;
 }
-}  // namespace
 
 void nettrace_init(void) {
     InitializeCriticalSection(&g_cs);
@@ -233,10 +234,10 @@ void nettrace_init(void) {
     QueryPerformanceCounter(&g_last_flush);
     snprintf(g_path, sizeof(g_path), "%sEXVSOverlay_net.log", ov_dir());
     uint8_t *base = (uint8_t *)GetModuleHandleW(NULL);
-    bool s_ok = patch_iat(base, 20, "sendto", (void *)hook_sendto, (void **)&real_sendto);
-    bool r_ok = s_ok && patch_iat(base, 17, "recvfrom", (void *)hook_recvfrom, (void **)&real_recvfrom);
+    bool s_ok = ov_patch_iat(base, 20, "sendto", (void *)hook_sendto, (void **)&real_sendto);
+    bool r_ok = s_ok && ov_patch_iat(base, 17, "recvfrom", (void *)hook_recvfrom, (void **)&real_recvfrom);
     if (!r_ok) {
-        if (s_ok) patch_iat(base, 20, "sendto", (void *)real_sendto, nullptr);   // put the original back
+        if (s_ok) ov_patch_iat(base, 20, "sendto", (void *)real_sendto, nullptr);   // put the original back
         ov_log("net trace: sendto / recvfrom not in the exe's imports, off");
         return;
     }
