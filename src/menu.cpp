@@ -1533,7 +1533,8 @@ static void tab_about(void) {
     if (ImGui::Checkbox("Input redundancy (next game start)", &cfg.net_redundancy)) save_config();
     hint("Each input sent to the other PCs in battle also carries the previous ones they haven't confirmed yet, so a lost "
          "packet doesn't freeze the game while it is sent again. A bit more upload (a few KB/s, up to ~25 KB/s on a bad connection). Only your own "
-         "sending changes; each PC can use it on its own. Fine tuning: net_redundancy_copies / _ms / _bytes in EXVSOverlay.ini.");
+         "sending changes; each PC can use it on its own. Turn it OFF on mobile data or a weak upload: with lag the copies can "
+         "choke the connection. Fine tuning: net_redundancy_copies / _ms / _bytes in EXVSOverlay.ini.");
     ImGui::TextDisabled("Now:"); ImGui::SameLine(); ImGui::TextWrapped("%s", nr_status());
     section("Replays");
     if (ImGui::Checkbox("Send match replays to the card server", &cfg.upload_replays)) save_config();
