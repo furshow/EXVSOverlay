@@ -92,16 +92,19 @@ int main() {
     check(is(seqs_got(), { 4, 7, 8, 9, 10, 11, 12, 13, 20 }), "no acks: 8 copies at most, oldest first, then the new one (5 went out unparsable, not kept)");
     // a retransmission of 9 by the game itself: copies only of the inputs before it
     n = input_dgram(d, 9); a_send(d, n);
-    check(is(seqs_got(), { 4, 7, 8, 9 }), "game retransmits 9: copies of the inputs before it only");
+    check(is(seqs_got(), { 4, 7, 8, 10, 11, 12, 13, 14, 9 }), "game retransmits 9: copies of the other unacked inputs, 9 not twice");
+    // the game's datagram carries its retransmission of 4 and the new input 21: the ones in between get copies
+    n = c4(d, 4, 0); n += c4(d + n, 21, 0); n += ping(d + n); a_send(d, n);
+    check(is(seqs_got(), { 7, 8, 9, 10, 11, 12, 13, 14, 4, 21 }), "datagram with 4 + 21: copies of 7..14, nothing of 4 or 21 twice");
 
     Sleep(300);
-    n = input_dgram(d, 21); a_send(d, n);
-    check(is(seqs_got(), { 21 }), "inputs older than 250 ms are not repeated");
+    n = input_dgram(d, 22); a_send(d, n);
+    check(is(seqs_got(), { 22 }), "inputs older than 250 ms are not repeated");
 
     // a datagram that is already near the cap only gets what fits
-    for (uint32_t s = 22; s <= 25; s++) { n = input_dgram(d, s); a_send(d, n); }
-    n = c4(d, 26, 0); int pad = c4(d + n, 1, 0x20e, L, 400); n += pad; a_send(d, n);
-    check(is(seqs_got(), { 21, 22, 26 }) && rxn <= 512, "near 512 bytes: only the copies that fit");
+    for (uint32_t s = 23; s <= 26; s++) { n = input_dgram(d, s); a_send(d, n); }
+    n = c4(d, 27, 0); int pad = c4(d + n, 1, 0x20e, L, 400); n += pad; a_send(d, n);
+    check(is(seqs_got(), { 22, 23, 27 }) && rxn <= 512, "near 512 bytes: only the copies that fit");
 
     printf("status: %s\n", nr_status());
     printf("%s\n", bad ? "FAILED" : "ALL PASS");

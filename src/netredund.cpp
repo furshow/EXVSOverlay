@@ -4,12 +4,12 @@
 // (C4 chunk, channel 0, 8-byte payload) per datagram, ~60 a second (see nettrace.cpp for the format). When a datagram
 // is lost the game only notices after its retransmit timer, and every PC waits for that input (a freeze / "stall").
 // Here, each outgoing datagram that carries a channel-0 input also carries copies of the previous inputs to that peer
-// that it hasn't acknowledged yet (oldest first, at most `copies`, none older than `max_age_ms`, the datagram never
+// that it hasn't acknowledged yet and the datagram doesn't already carry (oldest first, at most `copies`, none older than `max_age_ms`, the datagram never
 // past `max_bytes`). A single lost datagram then costs nothing: the next one, 16 ms later, brings the input again.
 //
-// Why it is safe: the copies are the game's own chunks, byte for byte, placed before the new one in seq order. The
-// receiver already handles a message it has seen before (that is what a retransmission is: it drops it and acks again)
-// and a datagram holding several chunks (input + ack + pings already travel together). The game's own send buffer,
+// Why it is safe: the copies are the game's own chunks, byte for byte, placed before the game's datagram. The
+// receiver already handles a message it has seen before (that is what a retransmission is: it drops it and acks again),
+// one that comes before an earlier one (the game's own retransmissions arrive that way) and a datagram holding several chunks (input + ack + pings already travel together). The game's own send buffer,
 // retransmissions and acks are untouched; only datagrams that parse completely are changed, and if a bigger datagram
 // can't be sent the original goes out instead. Each PC can turn it on by itself (the other side needs nothing).
 // Acks (C1 01 {link, last in-order seq}) coming back from the peer drop the inputs it already has.
@@ -92,15 +92,15 @@ int WSAAPI hook_sendto(SOCKET s, const char *buf, int len, int flags, const sock
     if (!g_on || len <= 0 || len >= g_cfg.max_bytes || !to || to->sa_family != AF_INET || tolen < (int)sizeof(sockaddr_in))
         return real_sendto(s, buf, len, flags, to, tolen);
     // which channel-0 inputs does it carry? anything unparsable -> leave it alone
-    uint32_t min_seq = 0xFFFFFFFF, link = 0; int inputs = 0;
+    uint32_t has[16], link = 0; int inputs = 0;
     for (int off = 0, sz; off < len; off += sz) {
         sz = chunk_size(d + off, len - off);
         if (sz <= 0 || off + sz > len) return real_sendto(s, buf, len, flags, to, tolen);
         if (d[off] != 0xC4 || rd32(d + off + 8) != 0) continue;
         const uint32_t l = rd32(d + off + 16);
         if (inputs && l != link) return real_sendto(s, buf, len, flags, to, tolen);
-        link = l; inputs++;
-        if (rd32(d + off + 4) < min_seq) min_seq = rd32(d + off + 4);
+        if (inputs == 16) return real_sendto(s, buf, len, flags, to, tolen);
+        link = l; has[inputs++] = rd32(d + off + 4);
     }
     if (!inputs) return real_sendto(s, buf, len, flags, to, tolen);
 
@@ -110,10 +110,16 @@ int WSAAPI hook_sendto(SOCKET s, const char *buf, int len, int flags, const sock
     const LONGLONG max_age = g_freq.QuadPart * g_cfg.max_age_ms / 1000;
     EnterCriticalSection(&g_cs);
     Peer *p = peer_of(to, true, now);
-    // earlier inputs still unacked, oldest first (the receiver needs them in order)
+    // inputs still unacked that this datagram doesn't carry, oldest first (the receiver delivers them in order).
+    // Not only the ones before its lowest seq: with high ping the game puts its own retransmissions of old inputs
+    // in the datagram too, and the inputs between those and the new one were left without a copy.
     const Kept *pick[kKeep]; int n = 0;
-    for (const Kept &k : p->kept)
-        if (k.used && k.link == link && k.seq < min_seq && now.QuadPart - k.t.QuadPart <= max_age) pick[n++] = &k;
+    for (const Kept &k : p->kept) {
+        if (!k.used || k.link != link || now.QuadPart - k.t.QuadPart > max_age) continue;
+        bool in_dgram = false;
+        for (int i = 0; i < inputs; i++) if (has[i] == k.seq) in_dgram = true;
+        if (!in_dgram) pick[n++] = &k;
+    }
     for (int i = 1; i < n; i++) for (int j = i; j > 0 && pick[j]->seq < pick[j - 1]->seq; j--) { const Kept *t = pick[j]; pick[j] = pick[j - 1]; pick[j - 1] = t; }
     for (int i = 0; i < n && copies < g_cfg.copies && len + extra + pick[i]->len <= g_cfg.max_bytes; i++) {
         memcpy(out + extra, pick[i]->raw, pick[i]->len); extra += pick[i]->len; copies++;

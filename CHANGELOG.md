@@ -14,9 +14,9 @@ section of the released version as the release notes.
   setups had 8, 9 or 12 frames there, fixed for the whole match). Idea from ServerOmega's exvs2-client; own code.
 - **Input redundancy (off by default, About tab or `net_redundancy=1`).** In battle each input goes to the other PCs
   once, ~60 datagrams a second; when one is lost everybody waits for the game's retransmission (a freeze). With this
-  on, every datagram with an input also carries the earlier inputs the other PC hasn't confirmed yet (byte-for-byte
+  on, every datagram with an input also carries the other inputs the other PC hasn't confirmed yet (also the ones between the game's own resends) (byte-for-byte
   copies of the game's own messages, which the receiver already drops when it has them), so one lost packet costs
-  nothing. About 10 KB/s more upload. Only the sending side changes, so each PC can use it on its own. Tuning in
+  nothing. A few KB/s more upload (up to ~25 KB/s on a bad connection). Only the sending side changes, so each PC can use it on its own. Tuning in
   EXVSOverlay.ini: `net_redundancy_copies` (8), `net_redundancy_ms` (250), `net_redundancy_bytes` (512). Idea from
   ServerOmega's exvs2-client; own code.
 - `net_trace=1` writes a read-only per-peer traffic log, `EXVSOverlay_net.log` (for testing the netcode).
