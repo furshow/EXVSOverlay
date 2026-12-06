@@ -23,6 +23,7 @@
 #include "framedata.h"
 #include "upscale.h"
 #include "netdelay.h"
+#include "nettrace.h"
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
@@ -670,6 +671,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
             nd.lower_frames = (int)GetPrivateProfileIntA("Overlay", "net_delay_lower", nd.lower_frames, ini);
             nd_apply((uint8_t *)GetModuleHandleW(NULL), nd);
         }
+        if (GetPrivateProfileIntA("Overlay", "net_trace", 0, ini)) nettrace_init();   // read-only traffic trace
 
         HANDLE t = CreateThread(NULL, 0, init_thread, NULL, 0, NULL);
         if (t) CloseHandle(t);
