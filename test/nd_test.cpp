@@ -22,6 +22,7 @@ int main(int argc, char **argv) {
     uint8_t *base = (uint8_t *)((uintptr_t)LoadLibraryExA(argv[1], NULL, DONT_RESOLVE_DLL_REFERENCES) & ~(uintptr_t)3);
     if (!base) { printf("can't map the exe (%lu)\n", GetLastError()); return 1; }
     uint8_t before[0x100]; memcpy(before, base + 0xDD6000, sizeof(before));
+    uint8_t dbg0[10], gate0[8]; memcpy(dbg0, base + 0x86A77F, 10); memcpy(gate0, base + 0x32F465, 8);
 
     NetDelayConfig off;   // enabled = false
     check(nd_apply(base, off) == ND_OFF && memcmp(before, base + 0xDD6000, sizeof(before)) == 0, "disabled: code untouched");
@@ -47,6 +48,10 @@ int main(int argc, char **argv) {
         if (!imm && base[a] != before[a - 0xDD6000]) other++;
     }
     check(other == 0, "no other byte changed in 0xDD6000..0xDD6100");
+    check(base[0x86A781] == 0xEB && memcmp(base + 0x86A782, dbg0 + 3, 7) == 0 && memcmp(base + 0x86A77F, dbg0, 2) == 0,
+          "debug keyDelay start skipped (je -> jmp, rest unchanged)");
+    check(base[0x32F46B] == 0x66 && base[0x32F46C] == 0x90 && memcmp(base + 0x32F465, gate0, 6) == 0,
+          "debug raise block removed (jne -> nop, rest unchanged)");
 
     uint8_t after[0x100]; memcpy(after, base + 0xDD6000, sizeof(after));
     check(nd_apply(base, c) == ND_MISMATCH && memcmp(after, base + 0xDD6000, sizeof(after)) == 0,

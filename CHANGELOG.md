@@ -10,7 +10,8 @@ section of the released version as the release notes.
   With this on it raises after 4 stalled frames, at most once a second, and comes back down to 4 after 5 s without
   a freeze. Only numbers of the game's own logic change (inputs are tagged with their frame, so each PC can use it on
   its own). Tuning in EXVSOverlay.ini: `net_delay_min`, `net_delay_max`, `net_delay_stall`, `net_delay_raise`,
-  `net_delay_lower` (frames). Idea from ServerOmega's exvs2-client; own code.
+  `net_delay_lower` (frames). It also stops the test-mode debug `keyDelay` from replacing the start delay (some
+  setups had 8, 9 or 12 frames there, fixed for the whole match). Idea from ServerOmega's exvs2-client; own code.
 
 ## [1.2.9] - 2026-12-04
 ### Online

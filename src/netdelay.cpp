@@ -14,6 +14,9 @@
 //   net_delay_max     highest delay                                       (stock 8)
 //   net_delay_lower   frames without a stall before it goes down one      (stock 300)
 //   net_delay_min     lowest delay it goes back down to                   (stock: never below 6)
+// It also stops the test-mode debug value from taking over: with the debug switch (flag bit 12) on, the battle
+// starts with debugParam.keyDelay (0x86A783; some setups have 8, 9 or even 12 there) and the raise is blocked
+// (0x32F46B). With this module on, the battle starts with the normal delay and the raise works again.
 // No new logic runs in the game; the raise / lower themselves are still the game's own functions.
 // Idea and confirmation of the sites: ServerOmega's exvs2-client hook ("DynamicInputDelay"); own code.
 #include <windows.h>
@@ -35,7 +38,10 @@ const Site kCapHard   = { 0xDD604C, { 0x83, 0xF8, 0x08 }, 3 };                  
 const Site kWaitRaise = { 0xDD6051, { 0x81, 0xBB, 0xBC, 0x05, 0, 0, 0x2C, 0x01, 0, 0 }, 10 };            // cmp [rbx+5BC], 300
 const Site kWaitLower = { 0xDD60A0, { 0x81, 0x3D, 0x8E, 0x61, 0x68, 0x01, 0x2C, 0x01, 0, 0 }, 10 };      // cmp [no-stall frames], 300
 const Site kFloor     = { 0xDD60BB, { 0x83, 0xF8, 0x06 }, 3 };                                           // cmp eax, 6
-const Site *const kSites[] = { &kThreshold, &kWaitReset, &kCapOther, &kCapFight, &kCapHard, &kWaitRaise, &kWaitLower, &kFloor };
+const Site kDebugStart = { 0x86A77F, { 0x84, 0xC0, 0x74, 0x07, 0x44, 0x8B, 0xB3, 0xF8, 0x04, 0 }, 10 };    // test al,al / je / mov r14d,[keyDelay]
+const Site kDebugRaise = { 0x32F465, { 0x48, 0xC1, 0xE8, 0x0C, 0xA8, 0x01, 0x75, 0x13 }, 8 };             // shr rax,12 / test al,1 / jne skip
+const Site *const kSites[] = { &kThreshold, &kWaitReset, &kCapOther, &kCapFight, &kCapHard, &kWaitRaise, &kWaitLower, &kFloor,
+                               &kDebugStart, &kDebugRaise };
 
 char g_status[160] = "off";
 float *g_threshold;   // our copy of the stall threshold, within +-2 GB of the exe
@@ -107,9 +113,12 @@ int nd_apply(uint8_t *base, const NetDelayConfig &in) {
     memcpy(wraise, kWaitRaise.orig, 10); put32(wraise + 6, (uint32_t)c.raise_frames);
     memcpy(wlower, kWaitLower.orig, 10); put32(wlower + 6, (uint32_t)c.lower_frames);
     memcpy(floor_, kFloor.orig, 3); floor_[2] = (uint8_t)c.min;               // lowers while delay > min
+    uint8_t dstart[10], draise[8];
+    memcpy(dstart, kDebugStart.orig, 10); dstart[2] = 0xEB;                    // je -> jmp: never the keyDelay
+    memcpy(draise, kDebugRaise.orig, 8); draise[6] = 0x66; draise[7] = 0x90;   // jne -> 2-byte nop: raise allowed
     struct { const Site *s; const uint8_t *b; } w[] = { { &kWaitReset, wreset }, { &kCapOther, cap_other },
         { &kCapFight, cap_fight }, { &kCapHard, cap_hard }, { &kWaitRaise, wraise }, { &kWaitLower, wlower },
-        { &kFloor, floor_ }, { &kThreshold, thr } };
+        { &kFloor, floor_ }, { &kDebugStart, dstart }, { &kDebugRaise, draise }, { &kThreshold, thr } };
     for (auto &x : w) {
         if (!write_code(base + x.s->rva, x.b, x.s->len)) {
             for (const Site *s : kSites) write_code(base + s->rva, s->orig, s->len);   // all or nothing
