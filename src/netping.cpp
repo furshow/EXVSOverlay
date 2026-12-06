@@ -130,6 +130,17 @@ uint32_t g_last_delay;
 bool g_ceded;
 int g_target; double g_p50, g_p90; int g_peers_n; bool g_have;
 int g_start_delay;
+// what happened, for the log every 30 s of a battle: ticks, frozen ticks (battle frame didn't move), delay range,
+// the game's ramp moves
+struct Window { LONGLONG t0; uint32_t ticks, frozen, lo, hi; int up, down; } g_win;
+uint32_t g_last_frame;
+void win_reset(LONGLONG now, uint32_t delay) { g_win = Window{}; g_win.t0 = now; g_win.lo = g_win.hi = delay; }
+void win_report(const char *why) {
+    if (!g_win.ticks) return;
+    ov_log("net delay %s: %.0f s, delay %u..%u, %u of %u frames frozen (%.1f%%), game ramp +%d / -%d, ping p50 %.0f / p90 %.0f ms (asks %d)",
+           why, g_win.ticks / 60.0, g_win.lo, g_win.hi, g_win.frozen, g_win.ticks, 100.0 * g_win.frozen / g_win.ticks,
+           g_win.up, g_win.down, g_have ? g_p50 : 0.0, g_have ? g_p90 : 0.0, g_have ? g_target : 0);
+}
 
 uint8_t *alloc_exec_near(uint8_t *near_) {
     SYSTEM_INFO si; GetSystemInfo(&si);
@@ -213,13 +224,25 @@ void np_tick(void **holder) {
     if (!pad) return;
     const LONGLONG now = qpc();
     uint32_t &delay = *(uint32_t *)(pad + 4);
+    const uint32_t frame = **(uint32_t **)(pad + 8);
     if (pad != g_pad) {   // a new battle
+        if (g_pad) win_report("end of the last battle (its last part)");
         g_pad = pad; g_t0 = now; g_ceded = false; g_last_raise = g_above_since = g_last_target_t = 0; g_have = false;
-        g_last_delay = delay; g_start_delay = (int)delay;
+        g_last_delay = delay; g_start_delay = (int)delay; g_last_frame = frame;
+        win_reset(now, delay);
     }
     if (*(uint64_t *)(pad + 0x28) <= 1) return;   // offline: the game's PadDelayInc doesn't raise either
-    if (delay < g_last_delay) g_ceded = true;      // the ramp lowered it: the connection is fine at this delay
+    g_win.ticks++;
+    if (frame == g_last_frame) g_win.frozen++;
+    g_last_frame = frame;
+    if (delay != g_last_delay) {                  // only the game's ramp changes it between our ticks
+        ov_log("net delay: game ramp %u -> %u (%.0f s into the battle)", g_last_delay, delay, (now - g_t0) / (double)g_freq.QuadPart);
+        if (delay < g_last_delay) { g_ceded = true; g_win.down++; } else g_win.up++;   // lowered: fine at this delay
+    }
     g_last_delay = delay;
+    if (delay < g_win.lo) g_win.lo = delay;
+    if (delay > g_win.hi) g_win.hi = delay;
+    if (now - g_win.t0 >= g_freq.QuadPart * 30) { win_report("last 30 s"); win_reset(now, delay); }
     if (*(uint8_t *)(pad + 0xC4)) return;         // freeze gate (as PadDelayInc)
     if (!g_last_target_t || now - g_last_target_t >= g_freq.QuadPart / 4) {
         g_last_target_t = now;
@@ -235,6 +258,7 @@ void np_tick(void **holder) {
     }
     delay++;
     g_last_delay = delay; g_last_raise = now; g_above_since = 0;
+    if (delay > g_win.hi) g_win.hi = delay;
     ov_log("net ping delay: %u -> %u (%s; ping p50 %.0f / p90 %.0f ms, %d rival PC%s)", delay - 1, delay,
            start ? "battle start" : "ping went up", g_p50, g_p90, g_peers_n, g_peers_n == 1 ? "" : "s");
     snprintf(g_status, sizeof(g_status), "on (+%d ms margin, up to %d). Last battle: started at %d, ping asked %d (p50 %.0f / p90 %.0f ms)",
