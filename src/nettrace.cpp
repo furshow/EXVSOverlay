@@ -37,7 +37,7 @@ struct Peer {
     uint32_t ack_hi;                       // highest cumulative ack received
     Sent sent[kSent]; int sent_n;          // C4 seq sent, for ack timing
     double ack_ms_sum, ack_ms_max; uint32_t ack_ms_n;
-    int dumps;
+    int dumps, battle_dumps, bad_dumps;
 };
 Peer g_peers[kPeers];
 LARGE_INTEGER g_freq, g_last_flush;
@@ -78,9 +78,24 @@ void name_of(const Peer &p, char *out, size_t n) {
     snprintf(out, n, "%u.%u.%u.%u:%u", b[0], b[1], b[2], b[3], ntohs(p.port));
 }
 
+// first kDumps datagrams of a peer, the first 8 carrying a C4 on channel 0 (battle inputs), the first 4 unparsable
+bool has_c4_ch0(const uint8_t *d, int n, bool *unparsable) {
+    bool c4 = false; int off = 0; *unparsable = false;
+    while (off < n) {
+        int sz = chunk_size(d + off, n - off);
+        if (sz <= 0 || off + sz > n) { *unparsable = true; return c4; }
+        if (d[off] == 0xC4 && rd32(d + off + 8) == 0) c4 = true;
+        off += sz;
+    }
+    return c4;
+}
+
 void dump(Peer &p, const char *dir, const uint8_t *d, int n) {
-    if (p.dumps >= kDumps) return;
-    p.dumps++;
+    bool unparsable, battle = has_c4_ch0(d, n, &unparsable);
+    if (p.dumps < kDumps) p.dumps++;
+    else if (battle && p.battle_dumps < 8) p.battle_dumps++;
+    else if (unparsable && p.bad_dumps < 4) p.bad_dumps++;
+    else return;
     char who[32]; name_of(p, who, sizeof(who));
     FILE *f = fopen(g_path, "a"); if (!f) return;
     fprintf(f, "DUMP %s %s %d bytes:", dir, who, n);
