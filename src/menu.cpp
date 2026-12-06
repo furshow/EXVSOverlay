@@ -11,6 +11,7 @@
 #include "menu.h"
 #include "netdelay.h"
 #include "netredund.h"
+#include "netping.h"
 #include "framedata.h"
 
 static const int ARCADE_COUNT = 2;   // Card, Coin
@@ -57,6 +58,7 @@ struct Config {
     int volume = -1;               // game volume 0..100, -1 = not set (Windows' own per-app level is kept)
     bool mute = false;
     bool net_delay = false;        // online input delay ramp (net_delay*, applied at game start)
+    bool net_delay_ping = false;   // start / raise the delay from the measured ping (with net_delay)
     bool net_redundancy = false;   // repeat unacked inputs in each battle datagram (applied at game start)
 };
 static Config cfg;
@@ -108,6 +110,7 @@ static void save_config(void) {
     ini_set("upload_replays", "%.0f", cfg.upload_replays);
     ini_set("net_delay", "%.0f", cfg.net_delay);
     ini_set("net_redundancy", "%.0f", cfg.net_redundancy);
+    ini_set("net_delay_ping", "%.0f", cfg.net_delay_ping);
     ini_set("frame_meter", "%.0f", cfg.fd_meter);
     ini_set("skeleton_view", "%.0f", cfg.fd_bones);
     ini_set("hurtboxes", "%.0f", cfg.fd_hurt);
@@ -173,6 +176,7 @@ void menu_load_config(void) {
     ini_get_bool("upload_replays", &cfg.upload_replays);
     ini_get_bool("net_delay", &cfg.net_delay);
     ini_get_bool("net_redundancy", &cfg.net_redundancy);
+    ini_get_bool("net_delay_ping", &cfg.net_delay_ping);
     ini_get_bool("frame_meter", &cfg.fd_meter);
     ini_get_bool("skeleton_view", &cfg.fd_bones);
     ini_get_bool("hurtboxes", &cfg.fd_hurt);
@@ -1521,6 +1525,11 @@ static void tab_about(void) {
          "This makes it react sooner and come back down to 4 once the connection is clean again. Only numbers of the game's "
          "own logic change; each PC can use it on its own. Fine tuning: net_delay_min / _max / _stall / _raise / _lower in EXVSOverlay.ini.");
     ImGui::TextDisabled("Now:"); ImGui::SameLine(); ImGui::TextWrapped("%s", nd_status());
+    if (ImGui::Checkbox("Delay from ping (next game start)", &cfg.net_delay_ping)) save_config();
+    hint("With adaptive delay on: times the pings to the rival PCs and, at the start of each battle, raises the delay "
+         "to what the ping needs right away instead of waiting for the first freezes (later, too, if the ping goes up). "
+         "Lowering stays with the adaptive delay. Margin: net_delay_ping_ms in EXVSOverlay.ini (8 ms).");
+    ImGui::TextDisabled("Now:"); ImGui::SameLine(); ImGui::TextWrapped("%s", np_status());
     if (ImGui::Checkbox("Input redundancy (next game start)", &cfg.net_redundancy)) save_config();
     hint("Each input sent to the other PCs in battle also carries the previous ones they haven't confirmed yet, so a lost "
          "packet doesn't freeze the game while it is sent again. A bit more upload (a few KB/s, up to ~25 KB/s on a bad connection). Only your own "

@@ -12,6 +12,13 @@ section of the released version as the release notes.
   its own). Tuning in EXVSOverlay.ini: `net_delay_min`, `net_delay_max`, `net_delay_stall`, `net_delay_raise`,
   `net_delay_lower` (frames). It also stops the test-mode debug `keyDelay` from replacing the start delay (some
   setups had 8, 9 or 12 frames there, fixed for the whole match). Idea from ServerOmega's exvs2-client; own code.
+- **Delay from ping (off by default, About tab or `net_delay_ping=1`, needs adaptive delay on).** The overlay times
+  the pings the PCs already exchange (also before the battle) and, at the start of each online battle, raises the
+  delay right away to what the ping to the rival PCs needs (`ceil((p90/2 + 2 x jitter + 8 ms) / 16.7 ms)`) instead
+  of waiting for the first freezes; later in the match it raises it too if the ping goes up for a second. It never
+  lowers it (the adaptive delay does, safely) and never goes past `net_delay_max`. Raising is what the game's own
+  code does, from the game's battle step, so each PC can use it on its own. Margin: `net_delay_ping_ms` (8).
+  Idea from ServerOmega's exvs2-client; own code.
 - **Input redundancy (off by default, About tab or `net_redundancy=1`).** In battle each input goes to the other PCs
   once, ~60 datagrams a second; when one is lost everybody waits for the game's retransmission (a freeze). With this
   on, every datagram with an input also carries the other inputs the other PC hasn't confirmed yet (also the ones between the game's own resends) (byte-for-byte

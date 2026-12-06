@@ -25,6 +25,7 @@
 #include "netdelay.h"
 #include "nettrace.h"
 #include "netredund.h"
+#include "netping.h"
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
@@ -671,6 +672,11 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
             nd.raise_frames = (int)GetPrivateProfileIntA("Overlay", "net_delay_raise", nd.raise_frames, ini);
             nd.lower_frames = (int)GetPrivateProfileIntA("Overlay", "net_delay_lower", nd.lower_frames, ini);
             nd_apply((uint8_t *)GetModuleHandleW(NULL), nd);
+            NetPingConfig np;   // start / raise the delay from the measured ping (phase 2)
+            np.enabled = nd.enabled && GetPrivateProfileIntA("Overlay", "net_delay_ping", 0, ini) != 0;
+            np.max = nd_sanitize(nd).max;
+            np.extra_ms = (int)GetPrivateProfileIntA("Overlay", "net_delay_ping_ms", np.extra_ms, ini);
+            np_apply((uint8_t *)GetModuleHandleW(NULL), np);
         }
         {   // input redundancy (menu disabled too); before the trace so the trace logs the game's own datagrams
             NetRedundConfig nr;

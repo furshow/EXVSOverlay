@@ -1,0 +1,103 @@
+// Test of the delay from ping: the formula; the hook on a copy of the game exe mapped as an image (call site
+// rewritten, the stub runs our step and then the game's real local-input step on a fake PadSync); pings over UDP
+// loopback through this exe's own sendto / recvfrom imports giving the RTT; raises at battle start, cap, offline,
+// freeze gate.
+//   np_test.exe <vsac29_Release.exe>
+//   build: py -m ziglang c++ -target x86_64-windows-gnu -O2 -std=c++17 -Isrc -o build/np_test.exe test/np_test.cpp src/netping.cpp src/nettrace.cpp -lws2_32
+#include <winsock2.h>
+#include <windows.h>
+#include <stdio.h>
+#include <stdarg.h>
+#include <string.h>
+#include <stdint.h>
+#include "netping.h"
+#include "netdelay.h"
+static char g_dir[MAX_PATH];
+const char *ov_dir(void) { return g_dir; }
+void ov_log(const char *fmt, ...) { va_list ap; va_start(ap, fmt); printf("  log: "); vprintf(fmt, ap); va_end(ap); printf("\n"); }
+
+static int bad;
+static void check(bool ok, const char *what) { printf("%s %s\n", ok ? "PASS" : "FAIL", what); if (!ok) bad++; }
+
+static const uint32_t L = 0x56e670f6;
+static int ping(uint8_t *o, uint64_t counter, bool request) {
+    memset(o, 0, 24); o[0] = 0xC1; o[1] = 5; o[2] = 1; memcpy(o + 4, &L, 4); memcpy(o + 8, &counter, 8); o[16] = request; return 24;
+}
+static int input(uint8_t *o, uint32_t seq) {
+    memset(o, 0, 28); o[0] = 0xC4; memcpy(o + 4, &seq, 4); uint16_t len = 8; memcpy(o + 12, &len, 2); memcpy(o + 16, &L, 4); return 28;
+}
+
+struct Node { Node *next; };
+struct FakePad { uint8_t b[0xC8]; };
+static uint32_t &u32(FakePad &p, int off) { return *(uint32_t *)(p.b + off); }
+
+int main(int argc, char **argv) {
+    check(np_frames_for(1, 1, 8) == 1, "LAN (1 ms): 1 frame (the floor of 4 is the game's)");
+    check(np_frames_for(40, 50, 8) == 4, "p50 40 / p90 50 ms: 25+20+8 = 53 ms -> 4 frames");
+    check(np_frames_for(90, 110, 8) == 7, "p50 90 / p90 110 ms: 55+40+8 = 103 ms -> 7 frames");
+    if (argc < 2) { printf("need the exe\n"); return 1; }
+    uint8_t *exe = (uint8_t *)((uintptr_t)LoadLibraryExA(argv[1], NULL, DONT_RESOLVE_DLL_REFERENCES) & ~(uintptr_t)3);
+    if (!exe) { printf("can't map the exe (%lu)\n", GetLastError()); return 1; }
+    uint8_t site0[5]; memcpy(site0, exe + 0xDD5E03, 5);
+
+    WSADATA w; WSAStartup(MAKEWORD(2, 2), &w);
+    NetPingConfig off;
+    check(np_apply_ex((uint8_t *)GetModuleHandleW(NULL), exe, off) == ND_OFF && memcmp(site0, exe + 0xDD5E03, 5) == 0, "disabled: nothing hooked");
+    NetPingConfig c; c.enabled = true; c.max = 6; c.extra_ms = 8;
+    check(np_apply_ex((uint8_t *)GetModuleHandleW(NULL), exe, c) == ND_ON, "applies on this exe");
+    uint8_t *site = exe + 0xDD5E03;
+    uint8_t *stub = site + 5 + *(int32_t *)(site + 1);
+    check(site[0] == 0xE8 && stub != exe + 0x32F780 && *(uint8_t **)(stub + 40) == exe + 0x32F780,
+          "call site -> our stub -> the game's local-input step");
+
+    // fake PadSync, enough for the game's step 0x32F780: no remotes in its list, frame 100, local input frame 100
+    static FakePad pad; static Node head; head.next = &head; static uint32_t frame = 100;
+    u32(pad, 4) = 4; *(uint32_t **)(pad.b + 8) = &frame; u32(pad, 0x10) = 100; *(Node **)(pad.b + 0x20) = &head;
+    *(uint64_t *)(pad.b + 0x28) = 2;
+    void *holder = &pad;
+    auto step = (void (*)(void **))stub;
+    step((void **)&holder);
+    check(u32(pad, 0x10) == 101 && u32(pad, 4) == 4, "stub ran the game's step (local input frame 101), no ping yet: delay stays 4");
+
+    // pings a -> b with ~150 ms round trip, a battle input each time so b counts as the rival
+    SOCKET a = socket(AF_INET, SOCK_DGRAM, 0), b = socket(AF_INET, SOCK_DGRAM, 0);
+    sockaddr_in sa{}; sa.sin_family = AF_INET; sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    sockaddr_in sb = sa; sa.sin_port = htons(48791); sb.sin_port = htons(48792);
+    bind(a, (sockaddr *)&sa, sizeof(sa)); bind(b, (sockaddr *)&sb, sizeof(sb));
+    uint8_t d[64]; char rx[256]; sockaddr_in from; int fl;
+    for (uint64_t k = 1; k <= 12; k++) {
+        int n = input(d, (uint32_t)k); n += ping(d + n, k, true);
+        sendto(a, (const char *)d, n, 0, (sockaddr *)&sb, sizeof(sb));
+        fl = sizeof(from); recvfrom(b, rx, sizeof(rx), 0, (sockaddr *)&from, &fl);
+        Sleep(150);
+        n = ping(d, k, false);
+        sendto(b, (const char *)d, n, 0, (sockaddr *)&sa, sizeof(sa));
+        fl = sizeof(from); recvfrom(a, rx, sizeof(rx), 0, (sockaddr *)&from, &fl);
+    }
+    int f = 0, peers = 0; double p50 = 0, p90 = 0;
+    bool got = np_target(&f, &p50, &p90, &peers);
+    printf("  measured: p50 %.1f p90 %.1f ms -> %d frames, %d peer(s)\n", p50, p90, f, peers);
+    check(got && peers == 1 && p50 >= 140 && p50 < 200 && f >= 5, "RTT from the pings: ~150 ms -> 5+ frames, 1 rival");
+
+    // a new battle (other PadSync): raises one per frame up to min(target, max 6)
+    static FakePad pad2; pad2 = pad; u32(pad2, 4) = 4; holder = &pad2;
+    for (int i = 0; i < 10; i++) step((void **)&holder);
+    check(u32(pad2, 4) == (uint32_t)(f < 6 ? f : 6), "battle start: raised to the target, capped at max 6");
+    static FakePad pad3; pad3 = pad; u32(pad3, 4) = 4; *(uint64_t *)(pad3.b + 0x28) = 1; holder = &pad3;
+    for (int i = 0; i < 10; i++) step((void **)&holder);
+    check(u32(pad3, 4) == 4, "offline (one peer): untouched");
+    static FakePad pad4; pad4 = pad; u32(pad4, 4) = 4; pad4.b[0xC4] = 1; holder = &pad4;
+    for (int i = 0; i < 10; i++) step((void **)&holder);
+    check(u32(pad4, 4) == 4, "freeze gate set: untouched");
+    // the game's ramp lowered pad2 below the target: only raise again if the ping asks for 2 more
+    static FakePad pad5; pad5 = pad; u32(pad5, 4) = 4; holder = &pad5;   // same battle all along
+    for (int i = 0; i < 10; i++) step((void **)&holder);
+    const uint32_t top = u32(pad5, 4);
+    u32(pad5, 4) = top - 1;   // what PadDelayDec does
+    for (int i = 0; i < 10; i++) step((void **)&holder);
+    check(top == 6 && u32(pad5, 4) == 5, "after the ramp lowered it (6 -> 5): not raised back for 1 frame of difference");
+
+    printf("status: %s\n", np_status());
+    printf("%s\n", bad ? "FAILED" : "ALL PASS");
+    return bad;
+}
