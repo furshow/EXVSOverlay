@@ -9,6 +9,7 @@
 #include "imgui.h"
 #include "imgui_internal.h"   // MovingWindow, to know when a widget is being dragged
 #include "menu.h"
+#include "netdelay.h"
 #include "framedata.h"
 
 static const int ARCADE_COUNT = 2;   // Card, Coin
@@ -54,6 +55,7 @@ struct Config {
     float menu_x = -1, menu_y = -1; // menu window position (fraction of the screen), -1 = centre
     int volume = -1;               // game volume 0..100, -1 = not set (Windows' own per-app level is kept)
     bool mute = false;
+    bool net_delay = false;        // online input delay ramp (net_delay*, applied at game start)
 };
 static Config cfg;
 static char ini_path[MAX_PATH];
@@ -102,6 +104,7 @@ static void save_config(void) {
     ini_set("sharpness", "%.2f", cfg.up_sharp);
     ini_set("auto_update", "%.0f", cfg.auto_update);
     ini_set("upload_replays", "%.0f", cfg.upload_replays);
+    ini_set("net_delay", "%.0f", cfg.net_delay);
     ini_set("frame_meter", "%.0f", cfg.fd_meter);
     ini_set("skeleton_view", "%.0f", cfg.fd_bones);
     ini_set("hurtboxes", "%.0f", cfg.fd_hurt);
@@ -165,6 +168,7 @@ void menu_load_config(void) {
     ini_get_float("sharpness", &cfg.up_sharp);
     ini_get_bool("auto_update", &cfg.auto_update);
     ini_get_bool("upload_replays", &cfg.upload_replays);
+    ini_get_bool("net_delay", &cfg.net_delay);
     ini_get_bool("frame_meter", &cfg.fd_meter);
     ini_get_bool("skeleton_view", &cfg.fd_bones);
     ini_get_bool("hurtboxes", &cfg.fd_hurt);
@@ -1507,6 +1511,12 @@ static void tab_about(void) {
     ImGui::TextWrapped("Log: %sEXVSOverlay.log", ov_dir());
     ImGui::TextWrapped("Online sync fix (Intel / AMD): %s", det_status());
     hint("To remove it, delete xinput9_1_0.dll from the game folder (or turn it off in EXVS Launcher).");
+    section("Online input delay");
+    if (ImGui::Checkbox("Adaptive input delay (next game start)", &cfg.net_delay)) save_config();
+    hint("The game already raises the online delay when frames freeze, but slowly, and it never goes back down below 6. "
+         "This makes it react sooner and come back down to 4 once the connection is clean again. Only numbers of the game's "
+         "own logic change; each PC can use it on its own. Fine tuning: net_delay_min / _max / _stall / _raise / _lower in EXVSOverlay.ini.");
+    ImGui::TextDisabled("Now:"); ImGui::SameLine(); ImGui::TextWrapped("%s", nd_status());
     section("Replays");
     if (ImGui::Checkbox("Send match replays to the card server", &cfg.upload_replays)) save_config();
     hint("Replays saved on this PC (Class Match G, your own Live Monitor) go to the card server of config.ini, so its Battle History "

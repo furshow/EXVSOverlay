@@ -3,6 +3,15 @@
 All notable changes to EXVS Overlay. The release workflow (.github/workflows/build-release.yml) uses the
 section of the released version as the release notes.
 
+## [Unreleased]
+### Online
+- **Adaptive input delay (off by default, About tab or `net_delay=1`).** The game already raises the online input
+  delay when frames freeze, but only after 8 of 180 frames stall, at most every 5 s, and it never goes back below 6.
+  With this on it raises after 4 stalled frames, at most once a second, and comes back down to 4 after 5 s without
+  a freeze. Only numbers of the game's own logic change (inputs are tagged with their frame, so each PC can use it on
+  its own). Tuning in EXVSOverlay.ini: `net_delay_min`, `net_delay_max`, `net_delay_stall`, `net_delay_raise`,
+  `net_delay_lower` (frames). Idea from ServerOmega's exvs2-client; own code.
+
 ## [1.2.9] - 2026-12-04
 ### Online
 - **The game no longer closes a couple of minutes after an online match on some PCs.** After the battle the game

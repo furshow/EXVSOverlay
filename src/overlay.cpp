@@ -22,6 +22,7 @@
 #include "menu.h"
 #include "framedata.h"
 #include "upscale.h"
+#include "netdelay.h"
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
@@ -659,6 +660,16 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
         ov_log("---- EXVS Overlay %s loaded into %s (pid %lu)", OVERLAY_VERSION, exe, GetCurrentProcessId());
         char ini[MAX_PATH]; snprintf(ini, sizeof(ini), "%sEXVSOverlay.ini", g_dir);
         det_apply((unsigned char *)GetModuleHandleW(NULL), GetPrivateProfileIntA("Overlay", "fpfix_fma3", 1, ini) != 0);   // before the game's code runs; menu disabled too
+        {   // online input delay ramp (menu disabled too); read once, the code is patched before any battle
+            NetDelayConfig nd;
+            nd.enabled = GetPrivateProfileIntA("Overlay", "net_delay", 0, ini) != 0;
+            nd.min = (int)GetPrivateProfileIntA("Overlay", "net_delay_min", nd.min, ini);
+            nd.max = (int)GetPrivateProfileIntA("Overlay", "net_delay_max", nd.max, ini);
+            nd.stall = (int)GetPrivateProfileIntA("Overlay", "net_delay_stall", nd.stall, ini);
+            nd.raise_frames = (int)GetPrivateProfileIntA("Overlay", "net_delay_raise", nd.raise_frames, ini);
+            nd.lower_frames = (int)GetPrivateProfileIntA("Overlay", "net_delay_lower", nd.lower_frames, ini);
+            nd_apply((uint8_t *)GetModuleHandleW(NULL), nd);
+        }
 
         HANDLE t = CreateThread(NULL, 0, init_thread, NULL, 0, NULL);
         if (t) CloseHandle(t);
