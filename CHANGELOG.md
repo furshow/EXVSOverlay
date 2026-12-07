@@ -3,7 +3,8 @@
 All notable changes to EXVS Overlay. The release workflow (.github/workflows/build-release.yml) uses the
 section of the released version as the release notes.
 
-## [1.3.0] - 2026-12-07
+## [1.3.1] - 2026-12-07
+(1.3.0 was tagged but never released: its build failed in CI.)
 ### Online
 - **Adaptive input delay (on by default; About tab or `net_delay=0` to turn it off).** The game already raises the online input
   delay when frames freeze, but only after 8 of 180 frames stall, at most every 5 s, and it never goes back below 6.
