@@ -4,13 +4,15 @@
 // 0xDD5F92, retuned by netdelay.cpp). With a far rival that means the first seconds of the match stutter. Here:
 //  - The RUDP pings the PCs already exchange (C1 05 {link, counter, request flag}; ~120 requests a second, also
 //    before the battle) are timed in the sendto / recvfrom import hooks: request out -> response with the same
-//    counter back = one round trip. Peers that send or get battle inputs (C4 channel 0) in the last 3 s are the
-//    battle peers (the Live Monitor uses other channels and is left out).
-//  - Target delay = ceil((p90/2 + 2*(p90 - p50) + net_delay_ping_ms) / 16.67 ms) over the last 5 s, the worst
-//    battle peer counts.
+//    counter back = one round trip. Only pings sent while battle inputs (C4 channel 0) flow with that peer count:
+//    while loading, the game answers pings late (tests: 200-850 ms before the battle, 17 ms in it on LAN). Peers
+//    with battle inputs in the last 3 s are the battle peers (the Live Monitor uses other channels and is left out).
+//  - The answer leaves with the rival's next frame (~1 frame later), so the network part of the round trip is
+//    p90 - 16.7 ms. Target delay = 1 + ceil(((p90 - 16.7) / 2 + net_delay_ping_ms) / 16.67 ms) over the last 5 s,
+//    the worst battle peer counts (LAN -> 2, 100 ms -> 4, 200 ms -> 7).
 //  - Once per battle frame (call of the local-input step at 0xDD5E03, battle controller) the delay goes up by one
-//    while it is below the target: right away in the first 10 s of a battle, later only if the target stayed above
-//    for 1 s, at most once a second, never above net_delay_max. Raising is exactly what the game's own PadDelayInc
+//    while it is below the target: right away in the first 10 s after the battle frames start moving, later only
+//    if the target stayed above for 2 s, at most once a second, never above net_delay_max. Raising is exactly what the game's own PadDelayInc
 //    (0x32F440) does: `inc [PadSync+4]`, with the same checks (more than one peer, freeze gate +0xC4 clear).
 //  - It never lowers: that stays with the game's ramp (PadDelayDec only lowers when every remote input is already
 //    here). If the ramp lowered the delay below what the ping asked, the connection proved good at that delay:
@@ -87,7 +89,8 @@ void scan(Peer &p, bool out, const uint8_t *d, int n, LONGLONG now) {
         if (c[0] != 0xC1 || c[1] != 5) continue;
         const uint64_t counter = rd64(c + 8);
         const bool request = c[16] != 0;
-        if (out && request) {   // our ping
+        if (out && request) {   // our ping; only timed while battle inputs flow (see the top)
+            if (!p.last_input || now - p.last_input > g_freq.QuadPart) continue;
             Req &r = p.req[p.req_next]; p.req_next = (p.req_next + 1) % kReq;
             r.counter = counter; r.t = now; r.used = true;
         } else if (!out && !request) {   // the answer to one of ours
@@ -190,11 +193,13 @@ const uint8_t kIncOrig[12] = { 0x80, 0xBB, 0xC4, 0, 0, 0, 0, 0x75, 0x03, 0xFF, 0
 }  // namespace
 
 int np_frames_for(double p50, double p90, int extra_ms) {
-    if (p90 < p50) p90 = p50;
-    double ms = p90 / 2 + 2 * (p90 - p50) + extra_ms;
-    int f = (int)(ms / (1000.0 / 60));
-    if (f * (1000.0 / 60) < ms) f++;
-    return f;
+    (void)p50;
+    const double frame = 1000.0 / 60;
+    double net = p90 - frame; if (net < 0) net = 0;
+    double ms = net / 2 + extra_ms;
+    int f = (int)(ms / frame);
+    if (f * frame < ms) f++;
+    return f + 1;
 }
 
 bool np_target(int *frames, double *p50o, double *p90o, int *peers) {
@@ -226,12 +231,17 @@ void np_tick(void **holder) {
     uint32_t &delay = *(uint32_t *)(pad + 4);
     const uint32_t frame = **(uint32_t **)(pad + 8);
     if (pad != g_pad) {   // a new battle
-        if (g_pad) win_report("end of the last battle (its last part)");
-        g_pad = pad; g_t0 = now; g_ceded = false; g_last_raise = g_above_since = g_last_target_t = 0; g_have = false;
+        if (g_pad && g_t0) win_report("end of the last battle (its last part)");
+        g_pad = pad; g_t0 = 0; g_ceded = false; g_last_raise = g_above_since = g_last_target_t = 0; g_have = false;
         g_last_delay = delay; g_start_delay = (int)delay; g_last_frame = frame;
-        win_reset(now, delay);
     }
     if (*(uint64_t *)(pad + 0x28) <= 1) return;   // offline: the game's PadDelayInc doesn't raise either
+    if (!g_t0) {   // still loading: wait until the battle frames move
+        g_last_delay = delay;
+        if (frame == g_last_frame) return;
+        g_t0 = now; g_start_delay = (int)delay;
+        win_reset(now, delay);
+    }
     g_win.ticks++;
     if (frame == g_last_frame) g_win.frozen++;
     g_last_frame = frame;
@@ -254,7 +264,7 @@ void np_tick(void **holder) {
     const bool start = now - g_t0 < g_freq.QuadPart * 10;
     if (!start) {
         if (!g_above_since) { g_above_since = now; return; }
-        if (now - g_above_since < g_freq.QuadPart || now - g_last_raise < g_freq.QuadPart) return;
+        if (now - g_above_since < g_freq.QuadPart * 2 || now - g_last_raise < g_freq.QuadPart) return;
     }
     delay++;
     g_last_delay = delay; g_last_raise = now; g_above_since = 0;

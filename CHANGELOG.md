@@ -14,8 +14,8 @@ section of the released version as the release notes.
   setups had 8, 9 or 12 frames there, fixed for the whole match). Idea from ServerOmega's exvs2-client; own code.
 - **Delay from ping (off by default, About tab or `net_delay_ping=1`, needs adaptive delay on).** The overlay times
   the pings the PCs already exchange (also before the battle) and, at the start of each online battle, raises the
-  delay right away to what the ping to the rival PCs needs (`ceil((p90/2 + 2 x jitter + 8 ms) / 16.7 ms)`) instead
-  of waiting for the first freezes; later in the match it raises it too if the ping goes up for a second. It never
+  delay right away to what the ping to the rival PCs needs (`1 + ceil(((p90 ping - 1 frame) / 2 + 8 ms) / 16.7 ms)`: LAN 2, 100 ms 4, 200 ms 7; pings are only timed while battle inputs flow) instead
+  of waiting for the first freezes; later in the match it raises it too if the ping stays up for 2 s. It never
   lowers it (the adaptive delay does, safely) and never goes past `net_delay_max`. Raising is what the game's own
   code does, from the game's battle step, so each PC can use it on its own. Margin: `net_delay_ping_ms` (8).
   Idea from ServerOmega's exvs2-client; own code.

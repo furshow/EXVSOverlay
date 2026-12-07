@@ -32,9 +32,10 @@ struct FakePad { uint8_t b[0xC8]; };
 static uint32_t &u32(FakePad &p, int off) { return *(uint32_t *)(p.b + off); }
 
 int main(int argc, char **argv) {
-    check(np_frames_for(1, 1, 8) == 1, "LAN (1 ms): 1 frame (the floor of 4 is the game's)");
-    check(np_frames_for(40, 50, 8) == 4, "p50 40 / p90 50 ms: 25+20+8 = 53 ms -> 4 frames");
-    check(np_frames_for(90, 110, 8) == 7, "p50 90 / p90 110 ms: 55+40+8 = 103 ms -> 7 frames");
+    check(np_frames_for(17, 17, 8) == 2, "LAN (pong 1 frame later, 17 ms): 2 frames (the game starts at 4-5)");
+    check(np_frames_for(17, 83, 8) == 4, "LAN with a spike to 83 ms p90: 4 (seen in a test, must not raise from 5)");
+    check(np_frames_for(90, 100, 8) == 4, "100 ms: 1 + ceil((41.7+8)/16.7) = 4");
+    check(np_frames_for(184, 200, 8) == 7, "200 ms (mobile data via the relay): 7");
     if (argc < 2) { printf("need the exe\n"); return 1; }
     uint8_t *exe = (uint8_t *)((uintptr_t)LoadLibraryExA(argv[1], NULL, DONT_RESOLVE_DLL_REFERENCES) & ~(uintptr_t)3);
     if (!exe) { printf("can't map the exe (%lu)\n", GetLastError()); return 1; }
@@ -81,20 +82,22 @@ int main(int argc, char **argv) {
 
     // a new battle (other PadSync): raises one per frame up to min(target, max 6)
     static FakePad pad2; pad2 = pad; u32(pad2, 4) = 4; holder = &pad2;
-    for (int i = 0; i < 10; i++) step((void **)&holder);
+    for (int i = 0; i < 5; i++) step((void **)&holder);
+    check(u32(pad2, 4) == 4, "still loading (battle frame not moving): untouched");
+    for (int i = 0; i < 10; i++) { frame++; step((void **)&holder); }
     check(u32(pad2, 4) == (uint32_t)(f < 6 ? f : 6), "battle start: raised to the target, capped at max 6");
     static FakePad pad3; pad3 = pad; u32(pad3, 4) = 4; *(uint64_t *)(pad3.b + 0x28) = 1; holder = &pad3;
-    for (int i = 0; i < 10; i++) step((void **)&holder);
+    for (int i = 0; i < 10; i++) { frame++; step((void **)&holder); }
     check(u32(pad3, 4) == 4, "offline (one peer): untouched");
     static FakePad pad4; pad4 = pad; u32(pad4, 4) = 4; pad4.b[0xC4] = 1; holder = &pad4;
-    for (int i = 0; i < 10; i++) step((void **)&holder);
+    for (int i = 0; i < 10; i++) { frame++; step((void **)&holder); }
     check(u32(pad4, 4) == 4, "freeze gate set: untouched");
     // the game's ramp lowered pad2 below the target: only raise again if the ping asks for 2 more
     static FakePad pad5; pad5 = pad; u32(pad5, 4) = 4; holder = &pad5;   // same battle all along
-    for (int i = 0; i < 10; i++) step((void **)&holder);
+    for (int i = 0; i < 10; i++) { frame++; step((void **)&holder); }
     const uint32_t top = u32(pad5, 4);
     u32(pad5, 4) = top - 1;   // what PadDelayDec does
-    for (int i = 0; i < 10; i++) step((void **)&holder);
+    for (int i = 0; i < 10; i++) { frame++; step((void **)&holder); }
     check(top == 6 && u32(pad5, 4) == 5, "after the ramp lowered it (6 -> 5): not raised back for 1 frame of difference");
 
     printf("status: %s\n", np_status());
