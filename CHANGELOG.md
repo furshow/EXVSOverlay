@@ -3,6 +3,24 @@
 All notable changes to EXVS Overlay. The release workflow (.github/workflows/build-release.yml) uses the
 section of the released version as the release notes.
 
+## [Unreleased]
+
+## [1.3.2] - 2026-12-07
+### Online
+- **Delay from ping holds a raised delay for 10 s.** After a raise (a late input or a higher ping, ours or the
+  game's) it no longer comes back down for 10 s, so the delay doesn't bounce up and down; when the ping jumps a lot
+  (3+ frames above the delay) a mid-battle raise is +2 at once.
+- **`net_delay_max` is 9 by default** (was 8): a ~200 ms ping asks for 9 frames. Tested with a ~230 ms ping and
+  5-10% packet loss (input redundancy on both PCs): frozen frames went from ~13% at 8 to ~3% at 9.
+- **Frame pacer (off by default; About tab or `frame_pacer=1`).** Replaces the loader's 60 fps limiter
+  (`FramerateLimit=True`) with a deadline clock: 60.000 frames a second with frame times within ~0.1 ms. The loader's
+  limiter sleeps in 1 ms steps and loses its overshoot every frame, so each PC ran a little under 60, each by a
+  different amount, and in lockstep the faster PC kept stalling for the slower one. After a long frame (loading) it
+  starts again from then, with no burst of short frames.
+- **Time sync (off by default; `time_sync=1`, needs frame pacer and delay from ping).** While the rivals' inputs
+  arrive with no frame to spare, frames get up to 1 ms longer (`time_sync_max_us`) so both PCs settle at the same
+  pace instead of one freezing now and then. Outside a battle it does nothing.
+
 ## [1.3.1] - 2026-12-07
 (1.3.0 was tagged but never released: its build failed in CI.)
 ### Online
