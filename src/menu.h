@@ -82,6 +82,10 @@ int result_fix_count(void);   // times it had to step in this session
 // result_list_fix.cpp (game closing after an online match: empty results list read without a check)
 void result_list_fix_init(void);
 
+// live_patch.cpp (live broadcast for spectators: the game streams every battle to its Live Monitor)
+void live_patch_init(bool enabled);
+bool live_patch_on(void);
+
 // volume.cpp (game volume through this process's Windows audio session)
 void vol_init(int pct, bool mute);   // pct -1: keep Windows' level until the menu sets one
 void vol_set(int pct, bool mute);

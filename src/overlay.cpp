@@ -694,6 +694,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
             netredund_init(nr);
         }
         if (GetPrivateProfileIntA("Overlay", "net_trace", 0, ini)) nettrace_init();   // read-only traffic trace
+        live_patch_init(GetPrivateProfileIntA("Overlay", "live_broadcast", 0, ini) != 0);   // spectating (menu disabled too)
 
         HANDLE t = CreateThread(NULL, 0, init_thread, NULL, 0, NULL);
         if (t) CloseHandle(t);
