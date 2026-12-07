@@ -25,6 +25,7 @@
 #include "netdelay.h"
 #include "nettrace.h"
 #include "netredund.h"
+#include "framepacer.h"
 #include "netping.h"
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
@@ -678,6 +679,11 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
             np.min = nd_sanitize(nd).min;
             np.extra_ms = (int)GetPrivateProfileIntA("Overlay", "net_delay_ping_ms", np.extra_ms, ini);
             np_apply((uint8_t *)GetModuleHandleW(NULL), np);
+            FramePacerConfig fp;   // 60.000 Hz pacer in place of the loader's limiter + time sync (phase 3)
+            fp.enabled = GetPrivateProfileIntA("Overlay", "frame_pacer", 0, ini) != 0;
+            fp.time_sync = fp.enabled && np.enabled && GetPrivateProfileIntA("Overlay", "time_sync", 0, ini) != 0;
+            fp.max_us = (int)GetPrivateProfileIntA("Overlay", "time_sync_max_us", fp.max_us, ini);
+            fp_apply(fp);
         }
         {   // input redundancy (menu disabled too); before the trace so the trace logs the game's own datagrams
             NetRedundConfig nr;

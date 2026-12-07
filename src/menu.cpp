@@ -12,6 +12,7 @@
 #include "netdelay.h"
 #include "netredund.h"
 #include "netping.h"
+#include "framepacer.h"
 #include "framedata.h"
 
 static const int ARCADE_COUNT = 2;   // Card, Coin
@@ -60,6 +61,8 @@ struct Config {
     bool net_delay = true;         // online input delay ramp (net_delay*, applied at game start)
     bool net_delay_ping = true;    // start / raise the delay from the measured ping (with net_delay)
     bool net_redundancy = false;   // repeat unacked inputs in each battle datagram (applied at game start)
+    bool frame_pacer = false;      // 60.000 Hz deadline in place of bngrw.dll's limiter (applied at game start)
+    bool time_sync = false;        // with frame_pacer + delay from ping: slow down a little while rivals' inputs run short
 };
 static Config cfg;
 static char ini_path[MAX_PATH];
@@ -111,6 +114,8 @@ static void save_config(void) {
     ini_set("net_delay", "%.0f", cfg.net_delay);
     ini_set("net_redundancy", "%.0f", cfg.net_redundancy);
     ini_set("net_delay_ping", "%.0f", cfg.net_delay_ping);
+    ini_set("frame_pacer", "%.0f", cfg.frame_pacer);
+    ini_set("time_sync", "%.0f", cfg.time_sync);
     ini_set("frame_meter", "%.0f", cfg.fd_meter);
     ini_set("skeleton_view", "%.0f", cfg.fd_bones);
     ini_set("hurtboxes", "%.0f", cfg.fd_hurt);
@@ -177,6 +182,8 @@ void menu_load_config(void) {
     ini_get_bool("net_delay", &cfg.net_delay);
     ini_get_bool("net_redundancy", &cfg.net_redundancy);
     ini_get_bool("net_delay_ping", &cfg.net_delay_ping);
+    ini_get_bool("frame_pacer", &cfg.frame_pacer);
+    ini_get_bool("time_sync", &cfg.time_sync);
     ini_get_bool("frame_meter", &cfg.fd_meter);
     ini_get_bool("skeleton_view", &cfg.fd_bones);
     ini_get_bool("hurtboxes", &cfg.fd_hurt);
@@ -1537,6 +1544,14 @@ static void tab_about(void) {
          "sending changes; each PC can use it on its own. Turn it OFF on mobile data or a weak upload: with lag the copies can "
          "choke the connection. Fine tuning: net_redundancy_copies / _ms / _bytes in EXVSOverlay.ini.");
     ImGui::TextDisabled("Now:"); ImGui::SameLine(); ImGui::TextWrapped("%s", nr_status());
+    if (ImGui::Checkbox("Frame pacer (next game start)", &cfg.frame_pacer)) save_config();
+    hint("Replaces the loader's 60 fps limiter (config.ini FramerateLimit=True) with a precise clock: exactly 60.000 frames a second "
+         "with steady frame times. The loader's own limiter runs each PC a little under 60, each by a different amount, so in lockstep "
+         "the faster PC keeps waiting for the slower one. Needs FramerateLimit=True; does nothing with it off.");
+    if (ImGui::Checkbox("Time sync (next game start)", &cfg.time_sync)) save_config();
+    hint("With frame pacer and delay from ping on: while the rivals' inputs arrive just in time, this PC waits up to 1 ms more per "
+         "frame so both PCs run at the same pace instead of one freezing now and then. Max: time_sync_max_us in EXVSOverlay.ini.");
+    ImGui::TextDisabled("Now:"); ImGui::SameLine(); ImGui::TextWrapped("%s", fp_status());
     section("Replays");
     if (ImGui::Checkbox("Send match replays to the card server", &cfg.upload_replays)) save_config();
     hint("Replays saved on this PC (Class Match G, your own Live Monitor) go to the card server of config.ini, so its Battle History "

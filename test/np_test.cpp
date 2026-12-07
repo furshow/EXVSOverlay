@@ -4,7 +4,7 @@
 // (+1 s) ignored; raises at battle start, cap, offline, freeze gate; lowers after 10 s when the ping allows it, with
 // a floor after frames froze. Takes ~45 s (real time).
 //   np_test.exe <vsac29_Release.exe>
-//   build: py -m ziglang c++ -target x86_64-windows-gnu -O2 -std=c++17 -Isrc -o build/np_test.exe test/np_test.cpp src/netping.cpp src/nettrace.cpp -lws2_32
+//   build: py -m ziglang c++ -target x86_64-windows-gnu -O2 -std=c++17 -Isrc -o build/np_test.exe test/np_test.cpp src/netping.cpp src/framepacer.cpp src/nettrace.cpp -lws2_32
 #include <winsock2.h>
 #include <windows.h>
 #include <stdio.h>

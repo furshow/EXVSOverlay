@@ -1,0 +1,207 @@
+// Frame pacer and time sync (phase 3 of the adaptive delay design; frame_pacer=1, time_sync=1).
+//
+// The game's 60 fps limiter is in the loader, bngrw.dll (config.ini [display] FramerateLimit=True): its own Present
+// hook calls a wait (0x44270 in the build of 2025-08-30) that sleeps with SleepEx(1) until 16.67 ms have passed
+// since the END of the previous wait. Every SleepEx overshoot adds up, so each PC runs a little below 60 fps, by its
+// own amount (timer resolution, load). In lockstep the faster PC then freezes now and then to wait for the slower.
+//  - Pacer: the call to that wait is pointed at ours: a deadline every 1/60 s on QPC (60.000 Hz on every PC), a
+//    high-resolution waitable timer for most of the wait and a short spin for the end. Never catches up: more than
+//    one frame late (a long frame, a load, a rollback later) -> the deadline starts again from now.
+//  - Time sync: when the rivals' inputs run short at the start of battle frames (fp_feed_in_hand, from the battle
+//    step in netping.cpp: frames of every rival's inputs already here, the same check PadDelayDec 0x32F490 makes),
+//    this PC is ahead: each frame waits a little longer (smoothed, at most time_sync_max_us, 1 ms) instead of a whole
+//    frozen frame later. Never shorter than 1/60 s. Rollback can feed its own measure later (fp_set_extra_us).
+// Nothing of the game's memory is written by the pacer (its state is ours); the only patch is the call in bngrw.dll,
+// found by its bytes, so other loader builds just leave it off.
+// Idea: ServerOmega's exvs2-client hook ("FramePacer" / "TimeSync"); own code.
+#include <windows.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <math.h>
+#include "framepacer.h"
+#include "netdelay.h"
+
+void ov_log(const char *fmt, ...);
+
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+
+namespace {
+FramePacerConfig g_cfg;
+char g_status[200] = "off";
+LARGE_INTEGER g_freq;
+LONGLONG g_period, g_next;
+HANDLE g_timer;
+volatile LONG g_override = -1;    // fp_set_extra_us
+volatile LONG g_auto_us;          // time sync's extra wait (µs)
+double g_ema = -1;                // smoothed frames in hand
+volatile LONGLONG g_last_feed;    // last fp_feed_in_hand (no battle step for 0.25 s -> no extra wait)
+// stats for the log
+LONG g_frames, g_late, g_resyncs, g_slowed;
+double g_extra_sum_us;
+LONGLONG g_stats_t0;
+
+LONGLONG qpc(void) { LARGE_INTEGER t; QueryPerformanceCounter(&t); return t.QuadPart; }
+
+uint32_t rd32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
+
+DWORD image_size(const uint8_t *base) {
+    const IMAGE_DOS_HEADER *dos = (const IMAGE_DOS_HEADER *)base;
+    if (!base || dos->e_magic != IMAGE_DOS_SIGNATURE) return 0;
+    const IMAGE_NT_HEADERS *nt = (const IMAGE_NT_HEADERS *)(base + dos->e_lfanew);
+    return nt->Signature == IMAGE_NT_SIGNATURE ? nt->OptionalHeader.SizeOfImage : 0;
+}
+
+// the limiter: `sub rsp,48h / movaps [rsp+30h],xmm6`, and a rip-relative double 16.666.. in its first 0x120 bytes
+bool is_limiter(const uint8_t *base, DWORD size, uint32_t rva) {
+    static const uint8_t pro[9] = { 0x48, 0x83, 0xEC, 0x48, 0x0F, 0x29, 0x74, 0x24, 0x30 };
+    if (rva + 0x120 > size || memcmp(base + rva, pro, 9) != 0) return false;
+    for (uint32_t o = rva; o < rva + 0x118; o++) {
+        // comisd xmm0, [rip+d] = 66 0F 2F 05 d32
+        if (base[o] == 0x66 && base[o + 1] == 0x0F && base[o + 2] == 0x2F && base[o + 3] == 0x05) {
+            const int64_t t = (int64_t)o + 8 + (int32_t)rd32(base + o + 4);
+            if (t < 0 || t + 8 > (int64_t)size) continue;
+            double v; memcpy(&v, base + t, 8);
+            if (fabs(v - 1000.0 / 60) < 1e-6) return true;
+        }
+    }
+    return false;
+}
+
+// `movzx eax, byte [rip+d] / test eax,eax / je +6 / call limiter`: returns the rva of the call (0 = not found)
+uint32_t find_call(const uint8_t *base, DWORD size) {
+    const IMAGE_DOS_HEADER *dos = (const IMAGE_DOS_HEADER *)base;
+    const IMAGE_NT_HEADERS *nt = (const IMAGE_NT_HEADERS *)(base + dos->e_lfanew);
+    const IMAGE_SECTION_HEADER *sec = IMAGE_FIRST_SECTION(nt);
+    uint32_t found = 0; int hits = 0;
+    for (int i = 0; i < nt->FileHeader.NumberOfSections; i++) {
+        if (!(sec[i].Characteristics & IMAGE_SCN_MEM_EXECUTE)) continue;
+        const uint32_t a = sec[i].VirtualAddress, end = a + sec[i].Misc.VirtualSize;
+        for (uint32_t o = a; o + 16 <= end && o + 16 <= size; o++) {
+            const uint8_t *p = base + o;
+            if (p[0] != 0x0F || p[1] != 0xB6 || p[2] != 0x05 || p[7] != 0x85 || p[8] != 0xC0 || p[9] != 0x74 ||
+                p[10] != 0x06 || p[11] != 0xE8) continue;
+            const int64_t t = (int64_t)o + 16 + (int32_t)rd32(p + 12);
+            if (t > 0 && t < (int64_t)size && is_limiter(base, size, (uint32_t)t)) { found = o + 11; hits++; }
+        }
+    }
+    return hits == 1 ? found : 0;
+}
+
+uint8_t *alloc_exec_near(uint8_t *near_) {
+    SYSTEM_INFO si; GetSystemInfo(&si);
+    const uintptr_t gran = si.dwAllocationGranularity;
+    for (uintptr_t off = 0x01000000; off < 0x70000000; off += 0x01000000)
+        for (int dir = 0; dir < 2; dir++) {
+            uintptr_t a = dir ? ((uintptr_t)near_ - off) & ~(gran - 1) : ((uintptr_t)near_ + off) & ~(gran - 1);
+            if (void *p = VirtualAlloc((void *)a, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE)) return (uint8_t *)p;
+        }
+    return nullptr;
+}
+
+void stats_report(LONGLONG now) {
+    if (!g_frames) return;
+    ov_log("frame pacer: last %.0f s: %ld frames, %ld late, %ld restarted; time sync slowed %ld frames (avg +%.0f us)",
+           (now - g_stats_t0) / (double)g_freq.QuadPart, g_frames, g_late, g_resyncs, g_slowed,
+           g_slowed ? g_extra_sum_us / g_slowed : 0.0);
+    g_frames = g_late = g_resyncs = g_slowed = 0; g_extra_sum_us = 0; g_stats_t0 = now;
+}
+}  // namespace
+
+int fp_extra_us(void) {
+    const LONG o = g_override;
+    if (o >= 0) return o > g_cfg.max_us ? g_cfg.max_us : (int)o;
+    if (!g_cfg.time_sync || !g_last_feed || qpc() - g_last_feed > g_freq.QuadPart / 4) return 0;
+    return (int)g_auto_us;
+}
+
+void fp_set_extra_us(int us) { InterlockedExchange(&g_override, us < 0 ? -1 : us); }
+
+void fp_feed_in_hand(int frames) {
+    // smoothed frames in hand; below 1 the next frames will freeze for the rivals' inputs: wait a bit longer, in
+    // proportion (1 frame short -> max), and come back to 0 when there are 1+ again
+    g_last_feed = qpc();
+    if (g_ema < 0) g_ema = frames;
+    g_ema += (frames - g_ema) * 0.05;
+    const double short_by = 1.0 - g_ema;
+    const int us = short_by <= 0 ? 0 : (int)(short_by * g_cfg.max_us);
+    InterlockedExchange(&g_auto_us, us > g_cfg.max_us ? g_cfg.max_us : us);
+}
+
+void fp_battle_over(void) { g_ema = -1; InterlockedExchange(&g_auto_us, 0); }
+
+void fp_wait(void) {
+    const LONGLONG now = qpc();
+    if (!g_stats_t0) g_stats_t0 = now;
+    if (now - g_stats_t0 >= g_freq.QuadPart * 60) stats_report(now);
+    g_frames++;
+    const int extra = fp_extra_us();
+    if (extra > 0) { g_slowed++; g_extra_sum_us += extra; }
+    const LONGLONG period = g_period + (LONGLONG)extra * g_freq.QuadPart / 1000000;
+    if (!g_next) { g_next = now + period; }
+    else {
+        g_next += period;
+        if (now > g_next + g_period) { g_next = now; g_resyncs++; return; }   // > 1 frame late: start again, no catch-up
+        if (now > g_next) { g_late++; return; }
+    }
+    // most of the wait on the timer (alertable, like the loader's SleepEx), the last ~1.2 ms spinning
+    const LONGLONG spin = g_freq.QuadPart * 12 / 10000;
+    for (;;) {
+        const LONGLONG left = g_next - qpc();
+        if (left <= spin) break;
+        if (g_timer) {
+            LARGE_INTEGER due; due.QuadPart = -(LONGLONG)((left - spin) * 10000000.0 / g_freq.QuadPart);   // 100 ns units
+            if (SetWaitableTimer(g_timer, &due, 0, NULL, NULL, FALSE)) { WaitForSingleObjectEx(g_timer, 50, TRUE); continue; }
+        }
+        SleepEx(1, TRUE);
+    }
+    while (qpc() < g_next) YieldProcessor();
+}
+
+int fp_apply(const FramePacerConfig &c) {
+    return fp_apply_ex((uint8_t *)GetModuleHandleW(L"bngrw.dll"), c);
+}
+
+int fp_apply_ex(uint8_t *base, const FramePacerConfig &in) {
+    g_cfg = in;
+    if (g_cfg.max_us < 0) g_cfg.max_us = 0;
+    if (g_cfg.max_us > 4000) g_cfg.max_us = 4000;
+    if (!in.enabled) { snprintf(g_status, sizeof(g_status), "off"); return ND_OFF; }
+    QueryPerformanceFrequency(&g_freq);
+    g_period = (g_freq.QuadPart + 30) / 60;
+    const DWORD size = image_size(base);
+    const uint32_t call = size ? find_call(base, size) : 0;
+    if (!call) {
+        snprintf(g_status, sizeof(g_status), base ? "the loader's frame limiter wasn't found (other bngrw.dll build), off"
+                                                  : "bngrw.dll isn't loaded, off");
+        ov_log("frame pacer: %s", g_status);
+        return ND_MISMATCH;
+    }
+    g_timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    if (!g_timer) g_timer = CreateWaitableTimerW(NULL, FALSE, NULL);   // older Windows: ~1 ms timer, longer spin
+    uint8_t *site = base + call;
+    uint8_t *stub = alloc_exec_near(site);   // jmp [rip+0] -> fp_wait (the call returns to the loader as before)
+    if (!stub) { snprintf(g_status, sizeof(g_status), "no memory near bngrw.dll, off"); ov_log("frame pacer: %s", g_status); return ND_FAILED; }
+    stub[0] = 0xFF; stub[1] = 0x25; memset(stub + 2, 0, 4);
+    void *fn = (void *)fp_wait; memcpy(stub + 6, &fn, 8);
+    FlushInstructionCache(GetCurrentProcess(), stub, 14);
+    const int64_t rel = (int64_t)(uintptr_t)stub - (int64_t)(uintptr_t)(site + 5);
+    DWORD old;
+    if (rel != (int32_t)rel || !VirtualProtect(site, 5, PAGE_EXECUTE_READWRITE, &old)) {
+        VirtualFree(stub, 0, MEM_RELEASE);
+        snprintf(g_status, sizeof(g_status), "couldn't patch bngrw.dll, off"); ov_log("frame pacer: %s", g_status);
+        return ND_FAILED;
+    }
+    int32_t r32 = (int32_t)rel; memcpy(site + 1, &r32, 4);
+    VirtualProtect(site, 5, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), site, 5);
+    snprintf(g_status, sizeof(g_status), "on: 60.000 Hz deadline (bngrw.dll+0x%X)%s; time sync %s", call,
+             g_timer ? "" : " (no high-resolution timer)", g_cfg.time_sync ? "on" : "off");
+    if (g_cfg.time_sync) { size_t n = strlen(g_status); snprintf(g_status + n, sizeof(g_status) - n, " (up to +%d us a frame)", g_cfg.max_us); }
+    ov_log("frame pacer: %s", g_status);
+    return ND_ON;
+}
+
+const char *fp_status(void) { return g_status; }

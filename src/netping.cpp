@@ -36,6 +36,7 @@
 #include "netping.h"
 #include "netdelay.h"
 #include "nettrace.h"
+#include "framepacer.h"
 
 void ov_log(const char *fmt, ...);
 
@@ -203,6 +204,33 @@ const uint32_t kInc = 0x32F474;                                            // Pa
 const uint8_t kIncOrig[12] = { 0x80, 0xBB, 0xC4, 0, 0, 0, 0, 0x75, 0x03, 0xFF, 0x43, 0x04 };
 const uint32_t kDec = 0x32F51A;                                            // PadDelayDec's own lowering
 const uint8_t kDecOrig[4] = { 0x41, 0xFF, 0x4E, 0x04 };                     // dec dword [r14+4]
+// PadDelayDec's check of a rival's inputs: r15 = [node+18h]; obj = r15->vf[1](); obj->vf[1](frame + i)
+const uint32_t kDecPeer = 0x32F4D4;
+const uint8_t kDecPeerOrig[4] = { 0x4C, 0x8B, 0x7B, 0x18 };
+const uint32_t kDecHas = 0x32F4E7;
+const uint8_t kDecHasOrig[27] = { 0x49, 0x8B, 0x07, 0x49, 0x8B, 0xCF, 0xFF, 0x50, 0x08, 0x49, 0x8B, 0x4E, 0x08, 0x4C, 0x8B, 0x00,
+                                  0x8B, 0x11, 0x48, 0x8B, 0xC8, 0x03, 0xD6, 0x41, 0xFF, 0x50, 0x08 };
+bool g_in_hand_ok;   // those bytes matched: the same calls are safe to make
+
+// frames of every rival's inputs already here from the current frame on (min over rivals, at most `most`; -1 = none)
+int in_hand(uint8_t *pad, uint32_t frame, int most) {
+    typedef void *(*GetFn)(void *);
+    typedef bool (*HasFn)(void *, uint32_t);
+    uint8_t *head = *(uint8_t **)(pad + 0x20);
+    if (!head) return -1;
+    int best = -1;
+    for (uint8_t *node = *(uint8_t **)head; node && node != head; node = *(uint8_t **)node) {
+        void *peer = *(void **)(node + 0x18);
+        if (!peer) continue;
+        void *obj = (*(GetFn *)(*(uint8_t **)peer + 8))(peer);
+        if (!obj) continue;
+        HasFn has = *(HasFn *)(*(uint8_t **)obj + 8);
+        int n = 0;
+        while (n < most && has(obj, frame + n)) n++;
+        if (best < 0 || n < best) best = n;
+    }
+    return best;
+}
 }  // namespace
 
 int np_frames_for(double p50, double p90, int extra_ms) {
@@ -250,6 +278,7 @@ void np_tick(void **holder) {
         g_last_delay = delay; g_start_delay = (int)delay; g_last_frame = frame;
     }
     if (*(uint64_t *)(pad + 0x28) <= 1) return;   // offline: the game's PadDelayInc doesn't raise either
+    if (g_in_hand_ok && g_t0) { const int h = in_hand(pad, frame, (int)delay + 2); if (h >= 0) fp_feed_in_hand(h); }   // time sync
     if (!g_t0) {   // still loading: wait until the battle frames move
         g_last_delay = delay;
         if (frame == g_last_frame) return;
@@ -337,6 +366,8 @@ int np_apply_ex(uint8_t *iat_base, uint8_t *base, const NetPingConfig &in) {
         ov_log("net ping delay: %s", g_status);
         return ND_MISMATCH;
     }
+    g_in_hand_ok = kDecHas + 27 <= image && memcmp(base + kDecPeer, kDecPeerOrig, 4) == 0 &&
+                   memcmp(base + kDecHas, kDecHasOrig, 27) == 0;
     InitializeCriticalSection(&g_cs);
     QueryPerformanceFrequency(&g_freq);
     bool s_ok = ov_patch_iat(iat_base, 20, "sendto", (void *)hook_sendto, (void **)&real_sendto);
