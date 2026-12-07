@@ -3,6 +3,38 @@
 All notable changes to EXVS Overlay. The release workflow (.github/workflows/build-release.yml) uses the
 section of the released version as the release notes.
 
+## [1.3.0] - 2026-12-07
+### Online
+- **Adaptive input delay (on by default; About tab or `net_delay=0` to turn it off).** The game already raises the online input
+  delay when frames freeze, but only after 8 of 180 frames stall, at most every 5 s, and it never goes back below 6.
+  With this on it raises after 4 stalled frames, at most once a second, and may come back down to 4 after 5 s
+  without a freeze (the game's own lowering rarely fires, though: with "Delay from ping" on, the overlay lowers it).
+  Only numbers of the game's own logic change (inputs are tagged with their frame, so each PC can use it on
+  its own). Tuning in EXVSOverlay.ini: `net_delay_min`, `net_delay_max`, `net_delay_stall`, `net_delay_raise`,
+  `net_delay_lower` (frames); `net_delay_max` goes from 4 to 12 (default 8, each frame above is 16.7 ms more input
+  lag, so raise it only for a far rival). It also stops the test-mode debug `keyDelay` from replacing the start delay (some
+  setups had 8, 9 or 12 frames there, fixed for the whole match). Idea from ServerOmega's exvs2-client; own code.
+- **Delay from ping (on by default; About tab or `net_delay_ping=0` to turn it off; needs adaptive delay on).** The overlay times
+  the pings the PCs already exchange (also before the battle) and, at the start of each online battle, raises the
+  delay right away to what the ping to the rival PCs needs (`1 + ceil(((p90 ping - 1 frame) / 2 + 8 ms) / 16.7 ms)`:
+  LAN 2, 100 ms 4, 200 ms 7; only pings sent from 1 s after the battle frames start moving count, the last loading
+  ones come back late) instead of waiting for the first freezes; later in the match it raises it too if the ping
+  stays up for 2 s. It also brings it back down: the game's own lowering almost never fires (it skips as soon as the
+  rival's inputs are all on time, so one hiccup kept a LAN battle at 8), so after the first 10 s the overlay lowers
+  it by one when the ping asks for 2 frames less and nothing froze for 5 s (every 5 s at most, not below
+  `net_delay_min`; if frames freeze right after a lowering it stays there for that battle). Never past
+  `net_delay_max`. Raising and lowering are the game's own `inc` / `dec` of the delay, from the game's battle step,
+  so each PC can use it on its own. Margin: `net_delay_ping_ms` (8).
+  Idea from ServerOmega's exvs2-client; own code.
+- **Input redundancy (off by default, About tab or `net_redundancy=1`).** In battle each input goes to the other PCs
+  once, ~60 datagrams a second; when one is lost everybody waits for the game's retransmission (a freeze). With this
+  on, every datagram with an input also carries the other inputs the other PC hasn't confirmed yet (also the ones between the game's own resends) (byte-for-byte
+  copies of the game's own messages, which the receiver already drops when it has them), so one lost packet costs
+  nothing. A few KB/s more upload (up to ~25 KB/s on a bad connection). Only the sending side changes, so each PC can use it on its own. **Keep it off on mobile data or a weak upload:** with high ping the game already resends each input several times and the copies on top can choke the connection (seen in testing: a match dropped). Tuning in
+  EXVSOverlay.ini: `net_redundancy_copies` (8), `net_redundancy_ms` (250), `net_redundancy_bytes` (512). Idea from
+  ServerOmega's exvs2-client; own code.
+- `net_trace=1` writes a read-only per-peer traffic log, `EXVSOverlay_net.log` (for testing the netcode).
+
 ## [1.2.9] - 2026-12-04
 ### Online
 - **The game no longer closes a couple of minutes after an online match on some PCs.** After the battle the game

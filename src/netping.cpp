@@ -1,0 +1,345 @@
+// Online input delay from the measured ping (phase 2 of the adaptive delay design; net_delay_ping=1, needs net_delay=1).
+//
+// The game starts every online battle at delay 4 and only raises it after frames have already frozen (the ramp of
+// 0xDD5F92, retuned by netdelay.cpp). With a far rival that means the first seconds of the match stutter. Here:
+//  - The RUDP pings the PCs already exchange (C1 05 {link, counter, request flag}; ~120 requests a second, also
+//    before the battle) are timed in the sendto / recvfrom import hooks: request out -> response with the same
+//    counter back = one round trip. Only pings sent while battle inputs (C4 channel 0) flow with that peer count,
+//    and in a battle only those sent from 1 s after its frames start moving: while loading, the game answers pings
+//    late (tests: 200-850 ms before the battle, 17 ms in it on LAN), and the last loading pings are still coming back
+//    when the frames start (a LAN test started at 7 from a p90 of 184 ms). Peers with battle inputs in the last 3 s
+//    are the battle peers (the Live Monitor uses other channels and is left out).
+//  - The answer leaves with the rival's next frame (~1 frame later), so the network part of the round trip is
+//    p90 - 16.7 ms. Target delay = 1 + ceil(((p90 - 16.7) / 2 + net_delay_ping_ms) / 16.67 ms) over the last 5 s,
+//    the worst battle peer counts (LAN -> 2, 100 ms -> 4, 200 ms -> 7).
+//  - Once per battle frame (call of the local-input step at 0xDD5E03, battle controller) the delay goes up by one
+//    while it is below the target: right away in the first 10 s after the battle frames start moving, later only
+//    if the target stayed above for 2 s, at most once a second, never above net_delay_max. Raising is exactly what the game's own PadDelayInc
+//    (0x32F440) does: `inc [PadSync+4]`, with the same checks (more than one peer, freeze gate +0xC4 clear).
+//  - Lowering: the game's PadDelayDec (0x32F490) skips the `dec` as soon as one rival's inputs for the next `delay`
+//    frames are all here, which on a good connection is always: in the tests the game's ramp never lowered, so one
+//    LAN hiccup kept a battle at 8. Here, after the first 10 s: down by one (the same `dec [PadSync+4]`) when the
+//    ping asks for at least 2 fewer frames and no frame froze in the last 5 s, at most once every 5 s, never below
+//    net_delay_min. If 4+ frames freeze in the 10 s after a lowering, it doesn't go below that delay again in that
+//    battle. A lowered delay only means one frame with no new local input sampled; the inputs keep their frames.
+//  - If the game's ramp lowered the delay below what the ping asked, the connection proved good at that delay:
+//    from then on in that battle it only raises again when the ping asks for 2 more.
+// Inputs are tagged with their frame, so each PC can do this on its own (no desync).
+// Idea: ServerOmega's exvs2-client hook ("SmartDelay" / "StartDelayFromPing"); own code.
+#include <winsock2.h>
+#include <windows.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <algorithm>
+#include "netping.h"
+#include "netdelay.h"
+#include "nettrace.h"
+
+void ov_log(const char *fmt, ...);
+
+namespace {
+typedef int (WSAAPI *SendToFn)(SOCKET, const char *, int, int, const sockaddr *, int);
+typedef int (WSAAPI *RecvFromFn)(SOCKET, char *, int, int, sockaddr *, int *);
+SendToFn real_sendto;
+RecvFromFn real_recvfrom;
+CRITICAL_SECTION g_cs;
+NetPingConfig g_cfg;
+bool g_hooked;
+char g_status[200] = "off";
+LARGE_INTEGER g_freq;
+
+constexpr int kPeers = 16, kReq = 64, kSamples = 512;
+struct Req { uint64_t counter; LONGLONG t; bool used; };
+struct Sample { LONGLONG t, sent; float ms; };   // answer time, request time
+struct Peer {
+    uint32_t ip; uint16_t port; bool used; LONGLONG last_seen, last_input;
+    Req req[kReq]; int req_next;
+    Sample s[kSamples]; int s_next, s_n;
+};
+Peer g_peers[kPeers];
+
+uint32_t rd32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
+uint16_t rd16(const uint8_t *p) { uint16_t v; memcpy(&v, p, 2); return v; }
+uint64_t rd64(const uint8_t *p) { uint64_t v; memcpy(&v, p, 8); return v; }
+LONGLONG qpc(void) { LARGE_INTEGER t; QueryPerformanceCounter(&t); return t.QuadPart; }
+
+int chunk_size(const uint8_t *p, int n) {
+    if (n < 2) return -1;
+    if (p[0] == 0xC1) { switch (p[1]) { case 1: return 12; case 2: return 8; case 3: return 36; case 4: return 8; case 5: return 24; default: return -1; } }
+    if (p[0] == 0xC4 && n >= 20) return 20 + rd16(p + 12);
+    if (p[0] == 0xC0 && n >= 36) return 36 + rd16(p + 24);
+    return -1;
+}
+
+Peer *peer_of(const sockaddr *a, bool create, LONGLONG now) {
+    if (!a || a->sa_family != AF_INET) return nullptr;
+    const sockaddr_in *s = (const sockaddr_in *)a;
+    Peer *slot = nullptr;
+    for (Peer &p : g_peers) {
+        if (p.used && p.ip == s->sin_addr.s_addr && p.port == s->sin_port) { p.last_seen = now; return &p; }
+        if (!slot || (!p.used && slot->used) || (p.used && slot->used && p.last_seen < slot->last_seen)) slot = &p;
+    }
+    if (!create) return nullptr;
+    memset(slot, 0, sizeof(*slot));   // a free slot, or the peer heard from the longest ago
+    slot->used = true; slot->ip = s->sin_addr.s_addr; slot->port = s->sin_port; slot->last_seen = now;
+    return slot;
+}
+
+// one datagram, either way: pings timed, battle inputs mark the peer
+void scan(Peer &p, bool out, const uint8_t *d, int n, LONGLONG now) {
+    for (int off = 0, sz; off < n; off += sz) {
+        sz = chunk_size(d + off, n - off);
+        if (sz <= 0 || off + sz > n) return;
+        const uint8_t *c = d + off;
+        if (c[0] == 0xC4 && rd32(c + 8) == 0) { p.last_input = now; continue; }
+        if (c[0] != 0xC1 || c[1] != 5) continue;
+        const uint64_t counter = rd64(c + 8);
+        const bool request = c[16] != 0;
+        if (out && request) {   // our ping; only timed while battle inputs flow (see the top)
+            if (!p.last_input || now - p.last_input > g_freq.QuadPart) continue;
+            Req &r = p.req[p.req_next]; p.req_next = (p.req_next + 1) % kReq;
+            r.counter = counter; r.t = now; r.used = true;
+        } else if (!out && !request) {   // the answer to one of ours
+            for (Req &r : p.req) {
+                if (!r.used || r.counter != counter) continue;
+                r.used = false;
+                Sample &s = p.s[p.s_next]; p.s_next = (p.s_next + 1) % kSamples; if (p.s_n < kSamples) p.s_n++;
+                s.t = now; s.sent = r.t; s.ms = (float)((now - r.t) * 1000.0 / g_freq.QuadPart);
+                break;
+            }
+        }
+    }
+}
+
+int WSAAPI hook_sendto(SOCKET s, const char *buf, int len, int flags, const sockaddr *to, int tolen) {
+    if (len > 0) {
+        LONGLONG now = qpc();
+        EnterCriticalSection(&g_cs);
+        if (Peer *p = peer_of(to, true, now)) scan(*p, true, (const uint8_t *)buf, len, now);
+        LeaveCriticalSection(&g_cs);
+    }
+    return real_sendto(s, buf, len, flags, to, tolen);
+}
+
+int WSAAPI hook_recvfrom(SOCKET s, char *buf, int len, int flags, sockaddr *from, int *fromlen) {
+    int r = real_recvfrom(s, buf, len, flags, from, fromlen);
+    if (r > 0 && !(flags & MSG_PEEK)) {
+        LONGLONG now = qpc();
+        EnterCriticalSection(&g_cs);
+        if (Peer *p = peer_of(from, false, now)) scan(*p, false, (const uint8_t *)buf, r, now);
+        LeaveCriticalSection(&g_cs);
+    }
+    return r;
+}
+
+// ---- per battle frame
+void *g_pad;                       // PadSync of the current battle
+LONGLONG g_t0, g_last_raise, g_above_since, g_last_target_t;
+uint32_t g_last_delay;
+bool g_ceded;
+int g_target; double g_p50, g_p90; int g_peers_n; bool g_have;
+int g_start_delay;
+LONGLONG g_since;                  // only pings sent from then on count (battle frames moving + 1 s; under g_cs)
+LONGLONG g_last_frozen, g_last_change, g_lowered_at;
+int g_floor, g_lowered_from, g_frozen_after_lower;
+// what happened, for the log every 30 s of a battle: ticks, frozen ticks (battle frame didn't move), delay range,
+// the game's ramp moves
+struct Window { LONGLONG t0; uint32_t ticks, frozen, lo, hi; int up, down; } g_win;
+uint32_t g_last_frame;
+void win_reset(LONGLONG now, uint32_t delay) { g_win = Window{}; g_win.t0 = now; g_win.lo = g_win.hi = delay; }
+void win_report(const char *why) {
+    if (!g_win.ticks) return;
+    ov_log("net delay %s: %.0f s, delay %u..%u, %u of %u frames frozen (%.1f%%), game ramp +%d / -%d, ping p50 %.0f / p90 %.0f ms (asks %d)",
+           why, g_win.ticks / 60.0, g_win.lo, g_win.hi, g_win.frozen, g_win.ticks, 100.0 * g_win.frozen / g_win.ticks,
+           g_win.up, g_win.down, g_have ? g_p50 : 0.0, g_have ? g_p90 : 0.0, g_have ? g_target : 0);
+}
+
+uint8_t *alloc_exec_near(uint8_t *near_) {
+    SYSTEM_INFO si; GetSystemInfo(&si);
+    const uintptr_t gran = si.dwAllocationGranularity;
+    for (uintptr_t off = 0x01000000; off < 0x70000000; off += 0x01000000)
+        for (int dir = 0; dir < 2; dir++) {
+            uintptr_t a = dir ? ((uintptr_t)near_ - off) & ~(gran - 1) : ((uintptr_t)near_ + off) & ~(gran - 1);
+            if (void *p = VirtualAlloc((void *)a, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE)) return (uint8_t *)p;
+        }
+    return nullptr;
+}
+
+// call site `E8 rel32` -> stub: keeps the argument registers, calls fn(rcx), then jumps to the original target
+bool hook_call(uint8_t *site, void (*fn)(void **)) {
+    if (site[0] != 0xE8) return false;
+    uint8_t *orig = site + 5 + (int32_t)rd32(site + 1);
+    uint8_t *stub = alloc_exec_near(site);
+    if (!stub) return false;
+    static const uint8_t code[] = {
+        0x51, 0x52, 0x41, 0x50, 0x41, 0x51,        // push rcx / rdx / r8 / r9
+        0x48, 0x83, 0xEC, 0x28,                    // sub rsp, 0x28 (shadow space, 16-byte aligned call)
+        0xFF, 0x15, 0x10, 0, 0, 0,                 // call [rip+0x10] -> fn
+        0x48, 0x83, 0xC4, 0x28,                    // add rsp, 0x28
+        0x41, 0x59, 0x41, 0x58, 0x5A, 0x59,        // pop r9 / r8 / rdx / rcx
+        0xFF, 0x25, 0x08, 0, 0, 0,                 // jmp [rip+8] -> original
+    };   // 32 bytes, then fn at +32, original at +40
+    memcpy(stub, code, sizeof(code));
+    void *fnp = (void *)fn; memcpy(stub + 32, &fnp, 8); memcpy(stub + 40, &orig, 8);
+    FlushInstructionCache(GetCurrentProcess(), stub, 48);
+    const int64_t rel = (int64_t)(uintptr_t)stub - (int64_t)(uintptr_t)(site + 5);
+    if (rel != (int32_t)rel) { VirtualFree(stub, 0, MEM_RELEASE); return false; }
+    uint8_t call[5] = { 0xE8 }; int32_t r32 = (int32_t)rel; memcpy(call + 1, &r32, 4);
+    DWORD old;
+    if (!VirtualProtect(site, 5, PAGE_EXECUTE_READWRITE, &old)) { VirtualFree(stub, 0, MEM_RELEASE); return false; }
+    memcpy(site, call, 5);
+    VirtualProtect(site, 5, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), site, 5);
+    return true;
+}
+
+const uint32_t kSite = 0xDD5E03;                                           // battle controller: call 0x32F780
+const uint8_t kSiteOrig[5] = { 0xE8, 0x78, 0x99, 0x55, 0xFF };
+const uint32_t kLocalStep = 0x32F780;                                      // PadSync local-input step
+const uint8_t kLocalStepOrig[10] = { 0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10 };
+const uint32_t kInc = 0x32F474;                                            // PadDelayInc: freeze gate, then inc [rbx+4]
+const uint8_t kIncOrig[12] = { 0x80, 0xBB, 0xC4, 0, 0, 0, 0, 0x75, 0x03, 0xFF, 0x43, 0x04 };
+const uint32_t kDec = 0x32F51A;                                            // PadDelayDec's own lowering
+const uint8_t kDecOrig[4] = { 0x41, 0xFF, 0x4E, 0x04 };                     // dec dword [r14+4]
+}  // namespace
+
+int np_frames_for(double p50, double p90, int extra_ms) {
+    (void)p50;
+    const double frame = 1000.0 / 60;
+    double net = p90 - frame; if (net < 0) net = 0;
+    double ms = net / 2 + extra_ms;
+    int f = (int)(ms / frame);
+    if (f * frame < ms) f++;
+    return f + 1;
+}
+
+bool np_target(int *frames, double *p50o, double *p90o, int *peers) {
+    const LONGLONG now = qpc(), win = g_freq.QuadPart * 5, recent = g_freq.QuadPart * 3;
+    static float v[kSamples];
+    int best = -1; double bp50 = 0, bp90 = 0; int n_peers = 0;
+    EnterCriticalSection(&g_cs);
+    for (Peer &p : g_peers) {
+        if (!p.used || !p.last_input || now - p.last_input > recent) continue;
+        int n = 0;
+        for (int i = 0; i < p.s_n; i++) if (now - p.s[i].t <= win && p.s[i].sent >= g_since) v[n++] = p.s[i].ms;
+        if (n < 10) continue;
+        n_peers++;
+        std::sort(v, v + n);
+        double p50 = v[n / 2], p90 = v[(n * 9) / 10];
+        int f = np_frames_for(p50, p90, g_cfg.extra_ms);
+        if (f > best) { best = f; bp50 = p50; bp90 = p90; }
+    }
+    LeaveCriticalSection(&g_cs);
+    if (best < 0) return false;
+    *frames = best; *p50o = bp50; *p90o = bp90; *peers = n_peers;
+    return true;
+}
+
+void np_tick(void **holder) {
+    uint8_t *pad = holder ? (uint8_t *)*holder : nullptr;
+    if (!pad) return;
+    const LONGLONG now = qpc();
+    uint32_t &delay = *(uint32_t *)(pad + 4);
+    const uint32_t frame = **(uint32_t **)(pad + 8);
+    if (pad != g_pad) {   // a new battle
+        if (g_pad && g_t0) win_report("end of the last battle (its last part)");
+        g_pad = pad; g_t0 = 0; g_ceded = false; g_last_raise = g_above_since = g_last_target_t = 0; g_have = false;
+        g_last_frozen = g_last_change = g_lowered_at = 0; g_floor = g_lowered_from = g_frozen_after_lower = 0;
+        g_last_delay = delay; g_start_delay = (int)delay; g_last_frame = frame;
+    }
+    if (*(uint64_t *)(pad + 0x28) <= 1) return;   // offline: the game's PadDelayInc doesn't raise either
+    if (!g_t0) {   // still loading: wait until the battle frames move
+        g_last_delay = delay;
+        if (frame == g_last_frame) return;
+        g_t0 = now; g_start_delay = (int)delay; g_last_change = now;
+        EnterCriticalSection(&g_cs); g_since = now + g_freq.QuadPart; LeaveCriticalSection(&g_cs);
+        win_reset(now, delay);
+    }
+    g_win.ticks++;
+    if (frame == g_last_frame) {
+        g_win.frozen++; g_last_frozen = now;
+        if (g_lowered_at && now - g_lowered_at < g_freq.QuadPart * 10 && ++g_frozen_after_lower == 4 && g_floor < g_lowered_from) {
+            g_floor = g_lowered_from;
+            ov_log("net ping delay: frames froze after lowering to %d, it stays at %d or more this battle", g_lowered_from - 1, g_floor);
+        }
+    }
+    g_last_frame = frame;
+    if (delay != g_last_delay) {                  // only the game's ramp changes it between our ticks
+        ov_log("net delay: game ramp %u -> %u (%.0f s into the battle)", g_last_delay, delay, (now - g_t0) / (double)g_freq.QuadPart);
+        if (delay < g_last_delay) { g_ceded = true; g_win.down++; } else g_win.up++;   // lowered: fine at this delay
+        g_last_change = now;
+    }
+    g_last_delay = delay;
+    if (delay < g_win.lo) g_win.lo = delay;
+    if (delay > g_win.hi) g_win.hi = delay;
+    if (now - g_win.t0 >= g_freq.QuadPart * 30) { win_report("last 30 s"); win_reset(now, delay); }
+    if (*(uint8_t *)(pad + 0xC4)) return;         // freeze gate (as PadDelayInc)
+    if (!g_last_target_t || now - g_last_target_t >= g_freq.QuadPart / 4) {
+        g_last_target_t = now;
+        g_have = np_target(&g_target, &g_p50, &g_p90, &g_peers_n);
+    }
+    if (!g_have) return;
+    const bool start = now - g_t0 < g_freq.QuadPart * 10;
+    const int low = g_cfg.min > g_floor ? g_cfg.min : g_floor;
+    if (!start && g_target <= (int)delay - 2 && (int)delay > low && now - g_last_change >= g_freq.QuadPart * 5 &&
+        (!g_last_frozen || now - g_last_frozen >= g_freq.QuadPart * 5)) {
+        delay--;
+        g_last_delay = delay; g_last_change = now; g_above_since = 0;
+        g_lowered_at = now; g_lowered_from = (int)delay + 1; g_frozen_after_lower = 0;
+        if (delay < g_win.lo) g_win.lo = delay;
+        ov_log("net ping delay: %u -> %u (5 s without frozen frames; ping p50 %.0f / p90 %.0f ms asks %d)", delay + 1, delay,
+               g_p50, g_p90, g_target);
+        return;
+    }
+    const int need = (int)delay + (g_ceded ? 2 : 1);
+    if (g_target < need || (int)delay >= g_cfg.max) { g_above_since = 0; return; }
+    if (!start) {
+        if (!g_above_since) { g_above_since = now; return; }
+        if (now - g_above_since < g_freq.QuadPart * 2 || now - g_last_raise < g_freq.QuadPart) return;
+    }
+    delay++;
+    g_last_delay = delay; g_last_raise = now; g_above_since = 0; g_last_change = now;
+    if (delay > g_win.hi) g_win.hi = delay;
+    ov_log("net ping delay: %u -> %u (%s; ping p50 %.0f / p90 %.0f ms, %d rival PC%s)", delay - 1, delay,
+           start ? "battle start" : "ping went up", g_p50, g_p90, g_peers_n, g_peers_n == 1 ? "" : "s");
+    snprintf(g_status, sizeof(g_status), "on (+%d ms margin, up to %d). Last battle: started at %d, ping asked %d (p50 %.0f / p90 %.0f ms)",
+             g_cfg.extra_ms, g_cfg.max, g_start_delay, g_target, g_p50, g_p90);
+}
+
+int np_apply(uint8_t *base, const NetPingConfig &c) { return np_apply_ex(base, base, c); }
+
+int np_apply_ex(uint8_t *iat_base, uint8_t *base, const NetPingConfig &in) {
+    if (!in.enabled) { snprintf(g_status, sizeof(g_status), "off"); return ND_OFF; }
+    g_cfg = in;
+    if (g_cfg.max < 4) g_cfg.max = 4; if (g_cfg.max > 12) g_cfg.max = 12;
+    if (g_cfg.extra_ms < 0) g_cfg.extra_ms = 0; if (g_cfg.extra_ms > 50) g_cfg.extra_ms = 50;
+    if (g_cfg.min < 1) g_cfg.min = 1; if (g_cfg.min > g_cfg.max) g_cfg.min = g_cfg.max;
+    if (memcmp(base + kSite, kSiteOrig, 5) != 0 || memcmp(base + kLocalStep, kLocalStepOrig, 10) != 0 ||
+        memcmp(base + kInc, kIncOrig, 12) != 0 || memcmp(base + kDec, kDecOrig, 4) != 0) {
+        snprintf(g_status, sizeof(g_status), "not this game version, off");
+        ov_log("net ping delay: %s", g_status);
+        return ND_MISMATCH;
+    }
+    InitializeCriticalSection(&g_cs);
+    QueryPerformanceFrequency(&g_freq);
+    bool s_ok = ov_patch_iat(iat_base, 20, "sendto", (void *)hook_sendto, (void **)&real_sendto);
+    bool r_ok = s_ok && ov_patch_iat(iat_base, 17, "recvfrom", (void *)hook_recvfrom, (void **)&real_recvfrom);
+    if (!r_ok) {
+        if (s_ok) ov_patch_iat(iat_base, 20, "sendto", (void *)real_sendto, nullptr);
+        snprintf(g_status, sizeof(g_status), "sendto / recvfrom not in the exe's imports, off");
+        ov_log("net ping delay: %s", g_status);
+        return ND_FAILED;
+    }
+    g_hooked = true;
+    if (!hook_call(base + kSite, np_tick)) {
+        snprintf(g_status, sizeof(g_status), "couldn't hook the battle step, off");   // the ping hooks only measure
+        ov_log("net ping delay: %s", g_status);
+        return ND_FAILED;
+    }
+    snprintf(g_status, sizeof(g_status), "on (+%d ms margin, %d..%d); no online battle yet", g_cfg.extra_ms, g_cfg.min, g_cfg.max);
+    ov_log("net ping delay: %s", g_status);
+    return ND_ON;
+}
+
+const char *np_status(void) { return g_status; }
