@@ -73,7 +73,7 @@ int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 }  // namespace
 
 NetDelayConfig nd_sanitize(NetDelayConfig c) {
-    c.max = clampi(c.max, 4, 10);
+    c.max = clampi(c.max, 4, 12);   // 12: the game's own top (test-mode keyDelay ran matches at 12)
     c.min = clampi(c.min, 2, c.max);
     c.stall = clampi(c.stall, 1, 60);
     c.raise_frames = clampi(c.raise_frames, 30, 300);   // above 300 the outside-the-fight raise would never happen

@@ -14,7 +14,7 @@ static uint32_t rd32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v;
 
 int main(int argc, char **argv) {
     NetDelayConfig s = nd_sanitize({ true, 0, 99, 0, 5, 99999 });
-    check(s.max == 10 && s.min == 2 && s.stall == 1 && s.raise_frames == 30 && s.lower_frames == 3600, "sanitize clamps");
+    check(s.max == 12 && s.min == 2 && s.stall == 1 && s.raise_frames == 30 && s.lower_frames == 3600, "sanitize clamps");
     s = nd_sanitize({ true, 9, 6, 4, 60, 300 });
     check(s.min == 6 && s.max == 6, "min above max is lowered to max");
     if (argc < 2) return bad;

@@ -1522,7 +1522,7 @@ static void tab_about(void) {
     section("Online input delay");
     if (ImGui::Checkbox("Adaptive input delay (next game start)", &cfg.net_delay)) save_config();
     hint("The game already raises the online delay when frames freeze, but slowly, and it never goes back down below 6. "
-         "This makes it react sooner and come back down to 4 once the connection is clean again. Only numbers of the game's "
+         "This makes it react sooner (the game's own lowering rarely fires; \"Delay from ping\" brings it back down). Only numbers of the game's "
          "own logic change; each PC can use it on its own. Fine tuning: net_delay_min / _max / _stall / _raise / _lower in EXVSOverlay.ini.");
     ImGui::TextDisabled("Now:"); ImGui::SameLine(); ImGui::TextWrapped("%s", nd_status());
     if (ImGui::Checkbox("Delay from ping (next game start)", &cfg.net_delay_ping)) save_config();

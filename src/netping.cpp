@@ -312,7 +312,7 @@ int np_apply(uint8_t *base, const NetPingConfig &c) { return np_apply_ex(base, b
 int np_apply_ex(uint8_t *iat_base, uint8_t *base, const NetPingConfig &in) {
     if (!in.enabled) { snprintf(g_status, sizeof(g_status), "off"); return ND_OFF; }
     g_cfg = in;
-    if (g_cfg.max < 4) g_cfg.max = 4; if (g_cfg.max > 10) g_cfg.max = 10;
+    if (g_cfg.max < 4) g_cfg.max = 4; if (g_cfg.max > 12) g_cfg.max = 12;
     if (g_cfg.extra_ms < 0) g_cfg.extra_ms = 0; if (g_cfg.extra_ms > 50) g_cfg.extra_ms = 50;
     if (g_cfg.min < 1) g_cfg.min = 1; if (g_cfg.min > g_cfg.max) g_cfg.min = g_cfg.max;
     if (memcmp(base + kSite, kSiteOrig, 5) != 0 || memcmp(base + kLocalStep, kLocalStepOrig, 10) != 0 ||
