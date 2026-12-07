@@ -665,7 +665,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
         det_apply((unsigned char *)GetModuleHandleW(NULL), GetPrivateProfileIntA("Overlay", "fpfix_fma3", 1, ini) != 0);   // before the game's code runs; menu disabled too
         {   // online input delay ramp (menu disabled too); read once, the code is patched before any battle
             NetDelayConfig nd;
-            nd.enabled = GetPrivateProfileIntA("Overlay", "net_delay", 0, ini) != 0;
+            nd.enabled = GetPrivateProfileIntA("Overlay", "net_delay", 1, ini) != 0;
             nd.min = (int)GetPrivateProfileIntA("Overlay", "net_delay_min", nd.min, ini);
             nd.max = (int)GetPrivateProfileIntA("Overlay", "net_delay_max", nd.max, ini);
             nd.stall = (int)GetPrivateProfileIntA("Overlay", "net_delay_stall", nd.stall, ini);
@@ -673,7 +673,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
             nd.lower_frames = (int)GetPrivateProfileIntA("Overlay", "net_delay_lower", nd.lower_frames, ini);
             nd_apply((uint8_t *)GetModuleHandleW(NULL), nd);
             NetPingConfig np;   // start / raise the delay from the measured ping (phase 2)
-            np.enabled = nd.enabled && GetPrivateProfileIntA("Overlay", "net_delay_ping", 0, ini) != 0;
+            np.enabled = nd.enabled && GetPrivateProfileIntA("Overlay", "net_delay_ping", 1, ini) != 0;
             np.max = nd_sanitize(nd).max;
             np.min = nd_sanitize(nd).min;
             np.extra_ms = (int)GetPrivateProfileIntA("Overlay", "net_delay_ping_ms", np.extra_ms, ini);

@@ -3,9 +3,9 @@
 All notable changes to EXVS Overlay. The release workflow (.github/workflows/build-release.yml) uses the
 section of the released version as the release notes.
 
-## [Unreleased]
+## [1.3.0] - 2026-12-07
 ### Online
-- **Adaptive input delay (off by default, About tab or `net_delay=1`).** The game already raises the online input
+- **Adaptive input delay (on by default; About tab or `net_delay=0` to turn it off).** The game already raises the online input
   delay when frames freeze, but only after 8 of 180 frames stall, at most every 5 s, and it never goes back below 6.
   With this on it raises after 4 stalled frames, at most once a second, and may come back down to 4 after 5 s
   without a freeze (the game's own lowering rarely fires, though: with "Delay from ping" on, the overlay lowers it).
@@ -14,7 +14,7 @@ section of the released version as the release notes.
   `net_delay_lower` (frames); `net_delay_max` goes from 4 to 12 (default 8, each frame above is 16.7 ms more input
   lag, so raise it only for a far rival). It also stops the test-mode debug `keyDelay` from replacing the start delay (some
   setups had 8, 9 or 12 frames there, fixed for the whole match). Idea from ServerOmega's exvs2-client; own code.
-- **Delay from ping (off by default, About tab or `net_delay_ping=1`, needs adaptive delay on).** The overlay times
+- **Delay from ping (on by default; About tab or `net_delay_ping=0` to turn it off; needs adaptive delay on).** The overlay times
   the pings the PCs already exchange (also before the battle) and, at the start of each online battle, raises the
   delay right away to what the ping to the rival PCs needs (`1 + ceil(((p90 ping - 1 frame) / 2 + 8 ms) / 16.7 ms)`:
   LAN 2, 100 ms 4, 200 ms 7; only pings sent from 1 s after the battle frames start moving count, the last loading

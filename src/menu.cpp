@@ -57,8 +57,8 @@ struct Config {
     float menu_x = -1, menu_y = -1; // menu window position (fraction of the screen), -1 = centre
     int volume = -1;               // game volume 0..100, -1 = not set (Windows' own per-app level is kept)
     bool mute = false;
-    bool net_delay = false;        // online input delay ramp (net_delay*, applied at game start)
-    bool net_delay_ping = false;   // start / raise the delay from the measured ping (with net_delay)
+    bool net_delay = true;         // online input delay ramp (net_delay*, applied at game start)
+    bool net_delay_ping = true;    // start / raise the delay from the measured ping (with net_delay)
     bool net_redundancy = false;   // repeat unacked inputs in each battle datagram (applied at game start)
 };
 static Config cfg;
