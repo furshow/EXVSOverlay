@@ -5,6 +5,7 @@
 struct NetPingConfig {
     bool enabled = false;
     int max = 8;         // never above this (net_delay_max)
+    int min = 4;         // never lowers below this (net_delay_min)
     int extra_ms = 8;    // net_delay_ping_ms: safety margin added to half the ping
 };
 // frames of delay the ping asks for: 1 + ceil(((p90 - 16.7) / 2 + extra) / 16.67)  (p50 unused, logged)

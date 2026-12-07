@@ -1528,7 +1528,8 @@ static void tab_about(void) {
     if (ImGui::Checkbox("Delay from ping (next game start)", &cfg.net_delay_ping)) save_config();
     hint("With adaptive delay on: times the pings to the rival PCs and, at the start of each battle, raises the delay "
          "to what the ping needs right away instead of waiting for the first freezes (later, too, if the ping goes up). "
-         "Lowering stays with the adaptive delay. Margin: net_delay_ping_ms in EXVSOverlay.ini (8 ms).");
+         "It brings it back down too, one step every 5 s while the ping allows 2 fewer frames and nothing freezes "
+         "(the game's own lowering almost never fires). Margin: net_delay_ping_ms in EXVSOverlay.ini (8 ms).");
     ImGui::TextDisabled("Now:"); ImGui::SameLine(); ImGui::TextWrapped("%s", np_status());
     if (ImGui::Checkbox("Input redundancy (next game start)", &cfg.net_redundancy)) save_config();
     hint("Each input sent to the other PCs in battle also carries the previous ones they haven't confirmed yet, so a lost "

@@ -675,6 +675,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
             NetPingConfig np;   // start / raise the delay from the measured ping (phase 2)
             np.enabled = nd.enabled && GetPrivateProfileIntA("Overlay", "net_delay_ping", 0, ini) != 0;
             np.max = nd_sanitize(nd).max;
+            np.min = nd_sanitize(nd).min;
             np.extra_ms = (int)GetPrivateProfileIntA("Overlay", "net_delay_ping_ms", np.extra_ms, ini);
             np_apply((uint8_t *)GetModuleHandleW(NULL), np);
         }

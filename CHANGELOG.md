@@ -14,10 +14,15 @@ section of the released version as the release notes.
   setups had 8, 9 or 12 frames there, fixed for the whole match). Idea from ServerOmega's exvs2-client; own code.
 - **Delay from ping (off by default, About tab or `net_delay_ping=1`, needs adaptive delay on).** The overlay times
   the pings the PCs already exchange (also before the battle) and, at the start of each online battle, raises the
-  delay right away to what the ping to the rival PCs needs (`1 + ceil(((p90 ping - 1 frame) / 2 + 8 ms) / 16.7 ms)`: LAN 2, 100 ms 4, 200 ms 7; pings are only timed while battle inputs flow) instead
-  of waiting for the first freezes; later in the match it raises it too if the ping stays up for 2 s. It never
-  lowers it (the adaptive delay does, safely) and never goes past `net_delay_max`. Raising is what the game's own
-  code does, from the game's battle step, so each PC can use it on its own. Margin: `net_delay_ping_ms` (8).
+  delay right away to what the ping to the rival PCs needs (`1 + ceil(((p90 ping - 1 frame) / 2 + 8 ms) / 16.7 ms)`:
+  LAN 2, 100 ms 4, 200 ms 7; only pings sent from 1 s after the battle frames start moving count, the last loading
+  ones come back late) instead of waiting for the first freezes; later in the match it raises it too if the ping
+  stays up for 2 s. It also brings it back down: the game's own lowering almost never fires (it skips as soon as the
+  rival's inputs are all on time, so one hiccup kept a LAN battle at 8), so after the first 10 s the overlay lowers
+  it by one when the ping asks for 2 frames less and nothing froze for 5 s (every 5 s at most, not below
+  `net_delay_min`; if frames freeze right after a lowering it stays there for that battle). Never past
+  `net_delay_max`. Raising and lowering are the game's own `inc` / `dec` of the delay, from the game's battle step,
+  so each PC can use it on its own. Margin: `net_delay_ping_ms` (8).
   Idea from ServerOmega's exvs2-client; own code.
 - **Input redundancy (off by default, About tab or `net_redundancy=1`).** In battle each input goes to the other PCs
   once, ~60 datagrams a second; when one is lost everybody waits for the game's retransmission (a freeze). With this
