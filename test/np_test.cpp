@@ -134,6 +134,21 @@ int main(int argc, char **argv) {
     while (GetTickCount() - t2 < 6500) { pings(1, 0); frame++; step((void **)&holder); Sleep(10); }
     check(u32(pad7, 4) == 5, "frozen frames right after 6 -> 5: no further lowering in that battle");
 
+    // hold: the game's ramp raises 6 -> 7 a second in; LAN pings would lower it at 10 s, the hold waits until 11 s
+    static FakePad pad8; pad8 = pad; u32(pad8, 4) = 6; holder = &pad8;
+    step((void **)&holder); frame++; step((void **)&holder);
+    const DWORD t3 = GetTickCount();
+    uint32_t at105 = 0;
+    bool raised = false;
+    while (GetTickCount() - t3 < 12500) {
+        pings(1, 0); frame++;
+        if (!raised && GetTickCount() - t3 >= 1000) { u32(pad8, 4) = 7; raised = true; }   // what PadDelayInc does
+        step((void **)&holder); Sleep(10);
+        if (!at105 && GetTickCount() - t3 >= 10500) at105 = u32(pad8, 4);
+    }
+    printf("  hold: at 10.5 s %u, at 12.5 s %u\n", at105, u32(pad8, 4));
+    check(at105 == 7 && u32(pad8, 4) == 6, "hold: no lowering within 10 s of the game's raise, then 7 -> 6");
+
     printf("status: %s\n", np_status());
     printf("%s\n", bad ? "FAILED" : "ALL PASS");
     return bad;

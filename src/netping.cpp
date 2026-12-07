@@ -20,7 +20,8 @@
 //    frames are all here, which on a good connection is always: in the tests the game's ramp never lowered, so one
 //    LAN hiccup kept a battle at 8. Here, after the first 10 s: down by one (the same `dec [PadSync+4]`) when the
 //    ping asks for at least 2 fewer frames and no frame froze in the last 5 s, at most once every 5 s, never below
-//    net_delay_min. If 4+ frames freeze in the 10 s after a lowering, it doesn't go below that delay again in that
+//    net_delay_min, and never within 10 s of a raise (ours or the game's ramp: a hold, so a late input doesn't make
+//    the delay bounce). A mid-battle raise is +2 at once when the ping asks for 3 or more above the delay. If 4+ frames freeze in the 10 s after a lowering, it doesn't go below that delay again in that
 //    battle. A lowered delay only means one frame with no new local input sampled; the inputs keep their frames.
 //  - If the game's ramp lowered the delay below what the ping asked, the connection proved good at that delay:
 //    from then on in that battle it only raises again when the ping asks for 2 more.
@@ -141,7 +142,7 @@ bool g_ceded;
 int g_target; double g_p50, g_p90; int g_peers_n; bool g_have;
 int g_start_delay;
 LONGLONG g_since;                  // only pings sent from then on count (battle frames moving + 1 s; under g_cs)
-LONGLONG g_last_frozen, g_last_change, g_lowered_at;
+LONGLONG g_last_frozen, g_last_change, g_lowered_at, g_last_up;   // g_last_up: last raise (ours or the game's)
 int g_floor, g_lowered_from, g_frozen_after_lower;
 // what happened, for the log every 30 s of a battle: ticks, frozen ticks (battle frame didn't move), delay range,
 // the game's ramp moves
@@ -245,7 +246,7 @@ void np_tick(void **holder) {
     if (pad != g_pad) {   // a new battle
         if (g_pad && g_t0) win_report("end of the last battle (its last part)");
         g_pad = pad; g_t0 = 0; g_ceded = false; g_last_raise = g_above_since = g_last_target_t = 0; g_have = false;
-        g_last_frozen = g_last_change = g_lowered_at = 0; g_floor = g_lowered_from = g_frozen_after_lower = 0;
+        g_last_frozen = g_last_change = g_lowered_at = g_last_up = 0; g_floor = g_lowered_from = g_frozen_after_lower = 0;
         g_last_delay = delay; g_start_delay = (int)delay; g_last_frame = frame;
     }
     if (*(uint64_t *)(pad + 0x28) <= 1) return;   // offline: the game's PadDelayInc doesn't raise either
@@ -267,7 +268,7 @@ void np_tick(void **holder) {
     g_last_frame = frame;
     if (delay != g_last_delay) {                  // only the game's ramp changes it between our ticks
         ov_log("net delay: game ramp %u -> %u (%.0f s into the battle)", g_last_delay, delay, (now - g_t0) / (double)g_freq.QuadPart);
-        if (delay < g_last_delay) { g_ceded = true; g_win.down++; } else g_win.up++;   // lowered: fine at this delay
+        if (delay < g_last_delay) { g_ceded = true; g_win.down++; } else { g_win.up++; g_last_up = now; }   // lowered: fine at this delay
         g_last_change = now;
     }
     g_last_delay = delay;
@@ -282,7 +283,9 @@ void np_tick(void **holder) {
     if (!g_have) return;
     const bool start = now - g_t0 < g_freq.QuadPart * 10;
     const int low = g_cfg.min > g_floor ? g_cfg.min : g_floor;
+    // hold: after a raise (frames were late or the ping went up) the delay stays for 10 s before it may come down
     if (!start && g_target <= (int)delay - 2 && (int)delay > low && now - g_last_change >= g_freq.QuadPart * 5 &&
+        (!g_last_up || now - g_last_up >= g_freq.QuadPart * 10) &&
         (!g_last_frozen || now - g_last_frozen >= g_freq.QuadPart * 5)) {
         delay--;
         g_last_delay = delay; g_last_change = now; g_above_since = 0;
@@ -298,10 +301,12 @@ void np_tick(void **holder) {
         if (!g_above_since) { g_above_since = now; return; }
         if (now - g_above_since < g_freq.QuadPart * 2 || now - g_last_raise < g_freq.QuadPart) return;
     }
+    const uint32_t before = delay;
     delay++;
-    g_last_delay = delay; g_last_raise = now; g_above_since = 0; g_last_change = now;
+    if (!start && g_target >= (int)before + 3 && (int)delay < g_cfg.max) delay++;   // a big jump in the ping: +2 at once
+    g_last_delay = delay; g_last_raise = now; g_above_since = 0; g_last_change = now; g_last_up = now;
     if (delay > g_win.hi) g_win.hi = delay;
-    ov_log("net ping delay: %u -> %u (%s; ping p50 %.0f / p90 %.0f ms, %d rival PC%s)", delay - 1, delay,
+    ov_log("net ping delay: %u -> %u (%s; ping p50 %.0f / p90 %.0f ms, %d rival PC%s)", before, delay,
            start ? "battle start" : "ping went up", g_p50, g_p90, g_peers_n, g_peers_n == 1 ? "" : "s");
     snprintf(g_status, sizeof(g_status), "on (+%d ms margin, up to %d). Last battle: started at %d, ping asked %d (p50 %.0f / p90 %.0f ms)",
              g_cfg.extra_ms, g_cfg.max, g_start_delay, g_target, g_p50, g_p90);

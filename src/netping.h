@@ -4,7 +4,7 @@
 
 struct NetPingConfig {
     bool enabled = false;
-    int max = 8;         // never above this (net_delay_max)
+    int max = 9;         // never above this (net_delay_max)
     int min = 4;         // never lowers below this (net_delay_min)
     int extra_ms = 8;    // net_delay_ping_ms: safety margin added to half the ping
 };

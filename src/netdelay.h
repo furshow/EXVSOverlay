@@ -5,7 +5,7 @@
 struct NetDelayConfig {
     bool enabled = false;
     int min = 4;               // net_delay_min: lowest delay it goes back down to (game: never below 6)
-    int max = 8;               // net_delay_max: highest delay (game: 8)
+    int max = 9;               // net_delay_max: highest delay (game: 8; 200+ ms ping asks 9)
     int stall = 4;             // net_delay_stall: stalled frames out of 180 that raise it (game: 8)
     int raise_frames = 60;     // net_delay_raise: frames between raises (game: 300)
     int lower_frames = 300;    // net_delay_lower: frames without a stall before lowering one (game: 300)
