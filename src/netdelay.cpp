@@ -81,12 +81,22 @@ NetDelayConfig nd_sanitize(NetDelayConfig c) {
     return c;
 }
 
+// size of the PE image at base (0 if it isn't one): the sites are only read inside it (the overlay can be loaded
+// into other exes, e.g. the CI focus test)
+static DWORD image_size(const uint8_t *base) {
+    const IMAGE_DOS_HEADER *dos = (const IMAGE_DOS_HEADER *)base;
+    if (!base || dos->e_magic != IMAGE_DOS_SIGNATURE) return 0;
+    const IMAGE_NT_HEADERS *nt = (const IMAGE_NT_HEADERS *)(base + dos->e_lfanew);
+    return nt->Signature == IMAGE_NT_SIGNATURE ? nt->OptionalHeader.SizeOfImage : 0;
+}
+
 int nd_apply(uint8_t *base, const NetDelayConfig &in) {
     if (!in.enabled) { snprintf(g_status, sizeof(g_status), "off"); return ND_OFF; }
     const NetDelayConfig c = nd_sanitize(in);
+    const DWORD image = image_size(base);
     for (const Site *s : kSites) {
         MEMORY_BASIC_INFORMATION mi{};
-        if (!VirtualQuery(base + s->rva + s->len, &mi, sizeof(mi)) || mi.State != MEM_COMMIT ||
+        if (s->rva + s->len > image || !VirtualQuery(base + s->rva + s->len, &mi, sizeof(mi)) || mi.State != MEM_COMMIT ||
             memcmp(base + s->rva, s->orig, s->len) != 0) {
             snprintf(g_status, sizeof(g_status), "not this game version (0x%X differs), off", s->rva);
             ov_log("net delay: %s", g_status);

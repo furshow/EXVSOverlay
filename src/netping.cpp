@@ -307,6 +307,15 @@ void np_tick(void **holder) {
              g_cfg.extra_ms, g_cfg.max, g_start_delay, g_target, g_p50, g_p90);
 }
 
+// size of the PE image at base (0 if it isn't one): the sites are only read inside it (the overlay can be loaded
+// into other exes, e.g. the CI focus test)
+static DWORD image_size(const uint8_t *base) {
+    const IMAGE_DOS_HEADER *dos = (const IMAGE_DOS_HEADER *)base;
+    if (!base || dos->e_magic != IMAGE_DOS_SIGNATURE) return 0;
+    const IMAGE_NT_HEADERS *nt = (const IMAGE_NT_HEADERS *)(base + dos->e_lfanew);
+    return nt->Signature == IMAGE_NT_SIGNATURE ? nt->OptionalHeader.SizeOfImage : 0;
+}
+
 int np_apply(uint8_t *base, const NetPingConfig &c) { return np_apply_ex(base, base, c); }
 
 int np_apply_ex(uint8_t *iat_base, uint8_t *base, const NetPingConfig &in) {
@@ -315,7 +324,9 @@ int np_apply_ex(uint8_t *iat_base, uint8_t *base, const NetPingConfig &in) {
     if (g_cfg.max < 4) g_cfg.max = 4; if (g_cfg.max > 12) g_cfg.max = 12;
     if (g_cfg.extra_ms < 0) g_cfg.extra_ms = 0; if (g_cfg.extra_ms > 50) g_cfg.extra_ms = 50;
     if (g_cfg.min < 1) g_cfg.min = 1; if (g_cfg.min > g_cfg.max) g_cfg.min = g_cfg.max;
-    if (memcmp(base + kSite, kSiteOrig, 5) != 0 || memcmp(base + kLocalStep, kLocalStepOrig, 10) != 0 ||
+    const DWORD image = image_size(base);
+    if (kSite + 5 > image || kLocalStep + 10 > image || kInc + 12 > image || kDec + 4 > image ||
+        memcmp(base + kSite, kSiteOrig, 5) != 0 || memcmp(base + kLocalStep, kLocalStepOrig, 10) != 0 ||
         memcmp(base + kInc, kIncOrig, 12) != 0 || memcmp(base + kDec, kDecOrig, 4) != 0) {
         snprintf(g_status, sizeof(g_status), "not this game version, off");
         ov_log("net ping delay: %s", g_status);
