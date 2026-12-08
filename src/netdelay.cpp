@@ -11,7 +11,7 @@
 // So a match starts at 4, climbs with lag and stays up. This module changes only those numbers:
 //   net_delay_stall   stalled frames out of 180 that raise the delay      (stock 8)
 //   net_delay_raise   frames between two raises                           (stock 300)
-//   net_delay_max     highest delay                                       (stock 8)
+//   net_delay_max     highest delay                                       (stock 8, ours 12)
 //   net_delay_lower   frames without a stall before it goes down one      (stock 300)
 //   net_delay_min     lowest delay it goes back down to                   (stock: never below 6)
 // It also stops the test-mode debug value from taking over: with the debug switch (flag bit 12) on, the battle
