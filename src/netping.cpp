@@ -149,12 +149,13 @@ int g_floor, g_lowered_from, g_frozen_after_lower;
 // the game's ramp moves
 struct Window { LONGLONG t0; uint32_t ticks, frozen, lo, hi; int up, down; } g_win;
 uint32_t g_last_frame;
+int g_rivals;   // rival PCs in the battle by the game's own PadSync (its peer count - 1)
 void win_reset(LONGLONG now, uint32_t delay) { g_win = Window{}; g_win.t0 = now; g_win.lo = g_win.hi = delay; }
 void win_report(const char *why) {
     if (!g_win.ticks) return;
-    ov_log("net delay %s: %.0f s, delay %u..%u, %u of %u frames frozen (%.1f%%), game ramp +%d / -%d, ping p50 %.0f / p90 %.0f ms (asks %d)",
+    ov_log("net delay %s: %.0f s, delay %u..%u, %u of %u frames frozen (%.1f%%), game ramp +%d / -%d, ping p50 %.0f / p90 %.0f ms (asks %d), rival PCs %d, timed %d",
            why, g_win.ticks / 60.0, g_win.lo, g_win.hi, g_win.frozen, g_win.ticks, 100.0 * g_win.frozen / g_win.ticks,
-           g_win.up, g_win.down, g_have ? g_p50 : 0.0, g_have ? g_p90 : 0.0, g_have ? g_target : 0);
+           g_win.up, g_win.down, g_have ? g_p50 : 0.0, g_have ? g_p90 : 0.0, g_have ? g_target : 0, g_rivals, g_have ? g_peers_n : 0);
 }
 
 uint8_t *alloc_exec_near(uint8_t *near_) {
@@ -277,6 +278,7 @@ void np_tick(void **holder) {
         g_last_frozen = g_last_change = g_lowered_at = g_last_up = 0; g_floor = g_lowered_from = g_frozen_after_lower = 0;
         g_last_delay = delay; g_start_delay = (int)delay; g_last_frame = frame;
     }
+    g_rivals = (int)*(uint64_t *)(pad + 0x28) - 1;
     if (*(uint64_t *)(pad + 0x28) <= 1) return;   // offline: the game's PadDelayInc doesn't raise either
     if (g_in_hand_ok && g_t0) { const int h = in_hand(pad, frame, (int)delay + 2); if (h >= 0) fp_feed_in_hand(h); }   // time sync
     if (!g_t0) {   // still loading: wait until the battle frames move
@@ -305,6 +307,15 @@ void np_tick(void **holder) {
     if (delay > g_win.hi) g_win.hi = delay;
     if (now - g_win.t0 >= g_freq.QuadPart * 30) { win_report("last 30 s"); win_reset(now, delay); }
     if (*(uint8_t *)(pad + 0xC4)) return;         // freeze gate (as PadDelayInc)
+    if (g_cfg.fixed) {                            // fixed delay: set it at the start, put it back if the game's ramp moves it
+        if ((int)delay != g_cfg.fixed) {
+            ov_log("net delay fixed: %u -> %d (%s)", delay, g_cfg.fixed, now - g_t0 < g_freq.QuadPart * 2 ? "battle start" : "the game's ramp moved it");
+            delay = (uint32_t)g_cfg.fixed; g_last_delay = delay;
+            if (delay < g_win.lo) g_win.lo = delay;
+            if (delay > g_win.hi) g_win.hi = delay;
+        }
+        return;
+    }
     if (!g_last_target_t || now - g_last_target_t >= g_freq.QuadPart / 4) {
         g_last_target_t = now;
         g_have = np_target(&g_target, &g_p50, &g_p90, &g_peers_n);
@@ -358,6 +369,7 @@ int np_apply_ex(uint8_t *iat_base, uint8_t *base, const NetPingConfig &in) {
     if (g_cfg.max < 4) g_cfg.max = 4; if (g_cfg.max > 12) g_cfg.max = 12;
     if (g_cfg.extra_ms < 0) g_cfg.extra_ms = 0; if (g_cfg.extra_ms > 50) g_cfg.extra_ms = 50;
     if (g_cfg.min < 1) g_cfg.min = 1; if (g_cfg.min > g_cfg.max) g_cfg.min = g_cfg.max;
+    if (g_cfg.fixed < 0) g_cfg.fixed = 0; if (g_cfg.fixed == 1) g_cfg.fixed = 2; if (g_cfg.fixed > 12) g_cfg.fixed = 12;
     const DWORD image = image_size(base);
     if (kSite + 5 > image || kLocalStep + 10 > image || kInc + 12 > image || kDec + 4 > image ||
         memcmp(base + kSite, kSiteOrig, 5) != 0 || memcmp(base + kLocalStep, kLocalStepOrig, 10) != 0 ||
@@ -384,7 +396,8 @@ int np_apply_ex(uint8_t *iat_base, uint8_t *base, const NetPingConfig &in) {
         ov_log("net ping delay: %s", g_status);
         return ND_FAILED;
     }
-    snprintf(g_status, sizeof(g_status), "on (+%d ms margin, %d..%d); no online battle yet", g_cfg.extra_ms, g_cfg.min, g_cfg.max);
+    if (g_cfg.fixed) snprintf(g_status, sizeof(g_status), "fixed delay: %d frames in every online battle (net_delay_fixed)", g_cfg.fixed);
+    else snprintf(g_status, sizeof(g_status), "on (+%d ms margin, %d..%d); no online battle yet", g_cfg.extra_ms, g_cfg.min, g_cfg.max);
     ov_log("net ping delay: %s", g_status);
     return ND_ON;
 }

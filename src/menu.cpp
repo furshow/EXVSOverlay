@@ -60,6 +60,7 @@ struct Config {
     bool mute = false;
     bool net_delay = true;         // online input delay ramp (net_delay*, applied at game start)
     bool net_delay_ping = true;    // start / raise the delay from the measured ping (with net_delay)
+    int net_delay_fixed = 0;       // > 0: this delay for the whole online battle (overrides the two above)
     bool net_redundancy = false;   // repeat unacked inputs in each battle datagram (applied at game start)
     bool frame_pacer = false;      // 60.000 Hz deadline in place of bngrw.dll's limiter (applied at game start)
     bool time_sync = false;        // with frame_pacer + delay from ping: slow down a little while rivals' inputs run short
@@ -114,6 +115,7 @@ static void save_config(void) {
     ini_set("net_delay", "%.0f", cfg.net_delay);
     ini_set("net_redundancy", "%.0f", cfg.net_redundancy);
     ini_set("net_delay_ping", "%.0f", cfg.net_delay_ping);
+    ini_set("net_delay_fixed", "%.0f", cfg.net_delay_fixed);
     ini_set("frame_pacer", "%.0f", cfg.frame_pacer);
     ini_set("time_sync", "%.0f", cfg.time_sync);
     ini_set("frame_meter", "%.0f", cfg.fd_meter);
@@ -182,6 +184,7 @@ void menu_load_config(void) {
     ini_get_bool("net_delay", &cfg.net_delay);
     ini_get_bool("net_redundancy", &cfg.net_redundancy);
     ini_get_bool("net_delay_ping", &cfg.net_delay_ping);
+    ini_get_int("net_delay_fixed", &cfg.net_delay_fixed);
     ini_get_bool("frame_pacer", &cfg.frame_pacer);
     ini_get_bool("time_sync", &cfg.time_sync);
     ini_get_bool("frame_meter", &cfg.fd_meter);
@@ -1538,6 +1541,15 @@ static void tab_about(void) {
          "It brings it back down too, one step every 5 s while the ping allows 2 fewer frames and nothing freezes "
          "(the game's own lowering almost never fires). Margin: net_delay_ping_ms in EXVSOverlay.ini (8 ms).");
     ImGui::TextDisabled("Now:"); ImGui::SameLine(); ImGui::TextWrapped("%s", np_status());
+    bool fixed_on = cfg.net_delay_fixed > 0;
+    if (ImGui::Checkbox("Fixed delay (next game start)", &fixed_on)) { cfg.net_delay_fixed = fixed_on ? 6 : 0; save_config(); }
+    if (fixed_on) {
+        ImGui::SameLine(); ImGui::SetNextItemWidth(160);
+        if (ImGui::SliderInt("frames##fixed_delay", &cfg.net_delay_fixed, 2, 12, "%d", ImGuiSliderFlags_AlwaysClamp)) save_config();
+    }
+    hint("Always the same online delay, the whole battle (6 = 100 ms): nothing raises or lowers it, so it always feels "
+         "the same. In place of the two options above. Too low for the ping and the game freezes often while it waits for "
+         "the rival's inputs (~200 ms of ping needs 9); for far rivals the adaptive delay is better.");
     if (ImGui::Checkbox("Input redundancy (next game start)", &cfg.net_redundancy)) save_config();
     hint("Each input sent to the other PCs in battle also carries the previous ones they haven't confirmed yet, so a lost "
          "packet doesn't freeze the game while it is sent again. A bit more upload (a few KB/s, up to ~25 KB/s on a bad connection). Only your own "
