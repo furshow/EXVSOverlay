@@ -4,6 +4,8 @@ All notable changes to EXVS Overlay. The release workflow (.github/workflows/bui
 section of the released version as the release notes.
 
 ## [Unreleased]
+
+## [1.3.3] - 2026-12-07
 ### Online
 - **`net_delay_max` is 12 by default** (was 9). The delay only goes as high as the ping (or late inputs) ask, so
   nearby players see no change; long matches (South America <-> Mexico / US, 250+ ms) no longer hit the cap and
@@ -11,6 +13,7 @@ section of the released version as the release notes.
 - **Fixed delay (off by default; About tab or `net_delay_fixed=N`, 2..12).** The same online input delay for the
   whole battle: set at the start, and put back if the game's own ramp moves it. In place of the adaptive delay and
   the delay from ping. Too low for the ping and the game freezes while it waits for the rival's inputs.
+- **The delay log counts the rival PCs of the battle** next to the ones whose ping is timed, to check 2v2 rooms.
 
 ## [1.3.2] - 2026-12-07
 ### Online
