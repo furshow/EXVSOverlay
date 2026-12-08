@@ -45,7 +45,8 @@ int main(int argc, char **argv) {
     WSADATA w; WSAStartup(MAKEWORD(2, 2), &w);
     NetPingConfig off;
     check(np_apply_ex((uint8_t *)GetModuleHandleW(NULL), exe, off) == ND_OFF && memcmp(site0, exe + 0xDD5E03, 5) == 0, "disabled: nothing hooked");
-    NetPingConfig c; c.enabled = true; c.max = 6; c.extra_ms = 8;
+    const bool fixed = argc > 2 && strcmp(argv[2], "fixed") == 0;   // np_test.exe <exe> fixed: the fixed-delay mode
+    NetPingConfig c; c.enabled = true; c.max = 6; c.extra_ms = 8; if (fixed) c.fixed = 7;
     check(np_apply_ex((uint8_t *)GetModuleHandleW(NULL), exe, c) == ND_ON, "applies on this exe");
     uint8_t *site = exe + 0xDD5E03;
     uint8_t *stub = site + 5 + *(int32_t *)(site + 1);
@@ -80,6 +81,26 @@ int main(int argc, char **argv) {
             fl = sizeof(from); recvfrom(a, rx, sizeof(rx), 0, (sockaddr *)&from, &fl);
         }
     };
+    if (fixed) {   // net_delay_fixed=7: 7 from the first moving frame (above max 6, no ping needed), put back when moved
+        frame++; step((void **)&holder);
+        check(u32(pad, 4) == 7, "fixed: 4 -> 7 when the battle frames move, no ping needed, above net_delay_max");
+        u32(pad, 4) = 9; frame++; step((void **)&holder);
+        check(u32(pad, 4) == 7, "fixed: the game's ramp raised it to 9, back to 7");
+        u32(pad, 4) = 5; frame++; step((void **)&holder);
+        check(u32(pad, 4) == 7, "fixed: the game's ramp lowered it to 5, back to 7");
+        u32(pad, 4) = 9; pad.b[0xC4] = 1; frame++; step((void **)&holder);
+        check(u32(pad, 4) == 9, "fixed: freeze gate set, not touched");
+        pad.b[0xC4] = 0; frame++; step((void **)&holder);
+        check(u32(pad, 4) == 7, "fixed: gate clear, back to 7");
+        for (int i = 0; i < 20; i++) { pings(1, 0); frame++; step((void **)&holder); Sleep(10); }
+        check(u32(pad, 4) == 7, "fixed: LAN pings don't lower it");
+        static FakePad off1; off1 = pad; u32(off1, 4) = 4; *(uint64_t *)(off1.b + 0x28) = 1; holder = &off1;
+        for (int i = 0; i < 5; i++) { frame++; step((void **)&holder); }
+        check(u32(off1, 4) == 4, "fixed: offline (no rival PC) not touched");
+        printf("status: %s\n", np_status());
+        printf("%s\n", bad ? "FAILED" : "ALL PASS");
+        return bad;
+    }
     pings(12, 150);
     int f = 0, peers = 0; double p50 = 0, p90 = 0;
     bool got = np_target(&f, &p50, &p90, &peers);

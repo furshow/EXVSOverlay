@@ -672,12 +672,15 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
             nd.stall = (int)GetPrivateProfileIntA("Overlay", "net_delay_stall", nd.stall, ini);
             nd.raise_frames = (int)GetPrivateProfileIntA("Overlay", "net_delay_raise", nd.raise_frames, ini);
             nd.lower_frames = (int)GetPrivateProfileIntA("Overlay", "net_delay_lower", nd.lower_frames, ini);
+            const int fixed = (int)GetPrivateProfileIntA("Overlay", "net_delay_fixed", 0, ini);   // > 0: one delay all battle
+            if (fixed > 0) { nd.enabled = true; nd.min = nd.max = fixed; }   // the game's ramp stays near it too
             nd_apply((uint8_t *)GetModuleHandleW(NULL), nd);
             NetPingConfig np;   // start / raise the delay from the measured ping (phase 2)
             np.enabled = nd.enabled && GetPrivateProfileIntA("Overlay", "net_delay_ping", 1, ini) != 0;
             np.max = nd_sanitize(nd).max;
             np.min = nd_sanitize(nd).min;
             np.extra_ms = (int)GetPrivateProfileIntA("Overlay", "net_delay_ping_ms", np.extra_ms, ini);
+            if (fixed > 0) { np.enabled = true; np.fixed = fixed; }
             np_apply((uint8_t *)GetModuleHandleW(NULL), np);
             FramePacerConfig fp;   // 60.000 Hz pacer in place of the loader's limiter + time sync (phase 3)
             fp.enabled = GetPrivateProfileIntA("Overlay", "frame_pacer", 0, ini) != 0;
