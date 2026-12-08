@@ -3,7 +3,9 @@
 // The game streams a battle to its Live Monitor (the native "LIVE MONITOR" relay: LG 27/29, then the awakening
 // re-select data and every human's input mask once per frame) only when its "all 4 seats are human" flag is set.
 // RESULT_HANDLER computes it at RVA 0x7A6AA9 as `cmp edx,4 / sete al` (seats with a human == 4); its only readers are
-// the live start (0x7A6B18) and the re-select data sender (0x7A7DEB). Forcing it to 1 makes every battle streamable.
+// the live start (0x7A6B18) and the re-select data sender (0x7A7DEB). Forcing it to 1 makes every battle streamable,
+// except that right after it (0x7A6AE7) the game clears it again for battle type 4/9 ([+0x4D8], 1 on 1) and for Custom
+// Match (play mode 5 without a cfg byte): that store is NOPed too (seen 2026-12-07: a 1 on 1 online sent no LG 27).
 // A LiteMonitor with live support (2.1 "spectate" build) answers the stream and, with LiveUpload set, sends it to the
 // card server, where others can watch it from the EXVS Launcher. Found 2026-12-03 (liverep/FINDINGS.md), tested in
 // store mode and Class Match G with the memory patch liverep/udplog/parche_live.ps1 (the same 6 bytes).
@@ -15,9 +17,13 @@
 #include "menu.h"
 
 namespace {
-constexpr uintptr_t kRva = 0x7A6AA9;
-const uint8_t kOrig[] = {0x83, 0xFA, 0x04, 0x0F, 0x94, 0xC0};   // cmp edx,4 ; sete al
-const uint8_t kNew[] = {0xB0, 0x01, 0x90, 0x90, 0x90, 0x90};    // mov al,1 ; nop x4
+struct Patch { uintptr_t rva; uint8_t orig[8]; uint8_t now[8]; size_t n; const char *what; };
+const Patch kPatches[] = {
+    // cmp edx,4 ; sete al  ->  mov al,1 ; nop x4
+    {0x7A6AA9, {0x83, 0xFA, 0x04, 0x0F, 0x94, 0xC0}, {0xB0, 0x01, 0x90, 0x90, 0x90, 0x90}, 6, "4 human seats"},
+    // mov byte [rbp+0x1C68],r14b (0): clears the flag again for battle type 4/9 (1 on 1) and Custom Match -> nop x7
+    {0x7A6AE7, {0x44, 0x88, 0xB5, 0x68, 0x1C, 0x00, 0x00}, {0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90}, 7, "1 on 1 / Custom"},
+};
 bool g_on = false;
 }  // namespace
 
@@ -32,19 +38,28 @@ void live_patch_init(bool enabled) {
         ov_log("live broadcast: not the game client (%s), off", name);
         return;
     }
-    uint8_t *site = (uint8_t *)GetModuleHandleW(NULL) + kRva;
+    uint8_t *base = (uint8_t *)GetModuleHandleW(NULL);
     MEMORY_BASIC_INFORMATION mi{};
-    if (!VirtualQuery(site + sizeof(kOrig), &mi, sizeof(mi)) || mi.State != MEM_COMMIT) {
+    if (!VirtualQuery(base + 0x7A6AF0, &mi, sizeof(mi)) || mi.State != MEM_COMMIT) {
         ov_log("live broadcast: not this game version, off");
         return;
     }
-    if (memcmp(site, kNew, sizeof(kNew)) == 0) { g_on = true; ov_log("live broadcast: already on"); return; }
-    if (memcmp(site, kOrig, sizeof(kOrig)) != 0) { ov_log("live broadcast: not this game version, off"); return; }
-    DWORD old;
-    if (!VirtualProtect(site, sizeof(kNew), PAGE_EXECUTE_READWRITE, &old)) { ov_log("live broadcast: VirtualProtect failed"); return; }
-    memcpy(site, kNew, sizeof(kNew));
-    VirtualProtect(site, sizeof(kNew), old, &old);
-    FlushInstructionCache(GetCurrentProcess(), site, sizeof(kNew));
+    for (const Patch &p : kPatches) {   // all sites must match before anything is written
+        const uint8_t *site = base + p.rva;
+        if (memcmp(site, p.orig, p.n) != 0 && memcmp(site, p.now, p.n) != 0) {
+            ov_log("live broadcast: not this game version (%s), off", p.what);
+            return;
+        }
+    }
+    for (const Patch &p : kPatches) {
+        uint8_t *site = base + p.rva;
+        if (memcmp(site, p.now, p.n) == 0) continue;
+        DWORD old;
+        if (!VirtualProtect(site, p.n, PAGE_EXECUTE_READWRITE, &old)) { ov_log("live broadcast: VirtualProtect failed"); return; }
+        memcpy(site, p.now, p.n);
+        VirtualProtect(site, p.n, old, &old);
+        FlushInstructionCache(GetCurrentProcess(), site, p.n);
+    }
     g_on = true;
-    ov_log("live broadcast: on (battles are streamed to the Live Monitor; LiteMonitor LiveUpload shares them)");
+    ov_log("live broadcast: on, 1 on 1 + Custom too (battles are streamed to the Live Monitor; LiteMonitor LiveUpload shares them)");
 }
