@@ -305,6 +305,15 @@ void np_tick(void **holder) {
     if (delay > g_win.hi) g_win.hi = delay;
     if (now - g_win.t0 >= g_freq.QuadPart * 30) { win_report("last 30 s"); win_reset(now, delay); }
     if (*(uint8_t *)(pad + 0xC4)) return;         // freeze gate (as PadDelayInc)
+    if (g_cfg.fixed) {                            // fixed delay: set it at the start, put it back if the game's ramp moves it
+        if ((int)delay != g_cfg.fixed) {
+            ov_log("net delay fixed: %u -> %d (%s)", delay, g_cfg.fixed, now - g_t0 < g_freq.QuadPart * 2 ? "battle start" : "the game's ramp moved it");
+            delay = (uint32_t)g_cfg.fixed; g_last_delay = delay;
+            if (delay < g_win.lo) g_win.lo = delay;
+            if (delay > g_win.hi) g_win.hi = delay;
+        }
+        return;
+    }
     if (!g_last_target_t || now - g_last_target_t >= g_freq.QuadPart / 4) {
         g_last_target_t = now;
         g_have = np_target(&g_target, &g_p50, &g_p90, &g_peers_n);
@@ -358,6 +367,7 @@ int np_apply_ex(uint8_t *iat_base, uint8_t *base, const NetPingConfig &in) {
     if (g_cfg.max < 4) g_cfg.max = 4; if (g_cfg.max > 12) g_cfg.max = 12;
     if (g_cfg.extra_ms < 0) g_cfg.extra_ms = 0; if (g_cfg.extra_ms > 50) g_cfg.extra_ms = 50;
     if (g_cfg.min < 1) g_cfg.min = 1; if (g_cfg.min > g_cfg.max) g_cfg.min = g_cfg.max;
+    if (g_cfg.fixed < 0) g_cfg.fixed = 0; if (g_cfg.fixed == 1) g_cfg.fixed = 2; if (g_cfg.fixed > 12) g_cfg.fixed = 12;
     const DWORD image = image_size(base);
     if (kSite + 5 > image || kLocalStep + 10 > image || kInc + 12 > image || kDec + 4 > image ||
         memcmp(base + kSite, kSiteOrig, 5) != 0 || memcmp(base + kLocalStep, kLocalStepOrig, 10) != 0 ||
@@ -384,7 +394,8 @@ int np_apply_ex(uint8_t *iat_base, uint8_t *base, const NetPingConfig &in) {
         ov_log("net ping delay: %s", g_status);
         return ND_FAILED;
     }
-    snprintf(g_status, sizeof(g_status), "on (+%d ms margin, %d..%d); no online battle yet", g_cfg.extra_ms, g_cfg.min, g_cfg.max);
+    if (g_cfg.fixed) snprintf(g_status, sizeof(g_status), "fixed delay: %d frames in every online battle (net_delay_fixed)", g_cfg.fixed);
+    else snprintf(g_status, sizeof(g_status), "on (+%d ms margin, %d..%d); no online battle yet", g_cfg.extra_ms, g_cfg.min, g_cfg.max);
     ov_log("net ping delay: %s", g_status);
     return ND_ON;
 }

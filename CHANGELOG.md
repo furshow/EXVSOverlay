@@ -4,6 +4,10 @@ All notable changes to EXVS Overlay. The release workflow (.github/workflows/bui
 section of the released version as the release notes.
 
 ## [Unreleased]
+### Online
+- **Fixed delay (off by default; About tab or `net_delay_fixed=N`, 2..12).** The same online input delay for the
+  whole battle: set at the start, and put back if the game's own ramp moves it. In place of the adaptive delay and
+  the delay from ping. Too low for the ping and the game freezes while it waits for the rival's inputs.
 
 ## [1.3.2] - 2026-12-07
 ### Online
