@@ -70,8 +70,9 @@ bool is_limiter(const uint8_t *base, DWORD size, uint32_t rva) {
     return false;
 }
 
-// `movzx eax, byte [rip+d] / test eax,eax / je +6 / call limiter`: returns the rva of the call (0 = not found)
-uint32_t find_call(const uint8_t *base, DWORD size) {
+// `movzx eax, byte [rip+d] / test eax,eax / je +6 / call limiter`: returns the rva of the call (0 = not found);
+// *flag = the byte it tests (config.ini [display] FramerateLimit)
+uint32_t find_call(const uint8_t *base, DWORD size, const uint8_t **flag = nullptr) {
     const IMAGE_DOS_HEADER *dos = (const IMAGE_DOS_HEADER *)base;
     const IMAGE_NT_HEADERS *nt = (const IMAGE_NT_HEADERS *)(base + dos->e_lfanew);
     const IMAGE_SECTION_HEADER *sec = IMAGE_FIRST_SECTION(nt);
@@ -84,7 +85,11 @@ uint32_t find_call(const uint8_t *base, DWORD size) {
             if (p[0] != 0x0F || p[1] != 0xB6 || p[2] != 0x05 || p[7] != 0x85 || p[8] != 0xC0 || p[9] != 0x74 ||
                 p[10] != 0x06 || p[11] != 0xE8) continue;
             const int64_t t = (int64_t)o + 16 + (int32_t)rd32(p + 12);
-            if (t > 0 && t < (int64_t)size && is_limiter(base, size, (uint32_t)t)) { found = o + 11; hits++; }
+            if (t > 0 && t < (int64_t)size && is_limiter(base, size, (uint32_t)t)) {
+                found = o + 11; hits++;
+                const int64_t f = (int64_t)o + 7 + (int32_t)rd32(p + 3);
+                if (flag) *flag = (f > 0 && f < (int64_t)size) ? base + f : nullptr;
+            }
         }
     }
     return hits == 1 ? found : 0;
@@ -100,6 +105,9 @@ uint8_t *alloc_exec_near(uint8_t *near_) {
         }
     return nullptr;
 }
+
+const uint8_t *g_limit_flag;   // bngrw.dll's FramerateLimit byte (found once; the pacer's patch hides the limiter)
+bool g_limit_searched;
 
 void stats_report(LONGLONG now) {
     if (!g_frames) return;
@@ -160,6 +168,16 @@ void fp_wait(void) {
     while (qpc() < g_next) YieldProcessor();
 }
 
+bool fp_limiter_on(void) {
+    if (!g_limit_searched) {
+        g_limit_searched = true;
+        const uint8_t *b = (const uint8_t *)GetModuleHandleW(L"bngrw.dll");
+        const DWORD size = image_size(b);
+        if (size) find_call(b, size, &g_limit_flag);
+    }
+    return g_limit_flag && *g_limit_flag != 0;
+}
+
 int fp_apply(const FramePacerConfig &c) {
     return fp_apply_ex((uint8_t *)GetModuleHandleW(L"bngrw.dll"), c);
 }
@@ -172,7 +190,9 @@ int fp_apply_ex(uint8_t *base, const FramePacerConfig &in) {
     QueryPerformanceFrequency(&g_freq);
     g_period = (g_freq.QuadPart + 30) / 60;
     const DWORD size = image_size(base);
-    const uint32_t call = size ? find_call(base, size) : 0;
+    const uint8_t *flag = nullptr;
+    const uint32_t call = size ? find_call(base, size, &flag) : 0;
+    if (call && !g_limit_searched) { g_limit_flag = flag; g_limit_searched = true; }
     if (!call) {
         snprintf(g_status, sizeof(g_status), base ? "the loader's frame limiter wasn't found (other bngrw.dll build), off"
                                                   : "bngrw.dll isn't loaded, off");

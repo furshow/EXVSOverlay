@@ -13,8 +13,12 @@
 #include <stdint.h>
 #include "netping.h"
 #include "netdelay.h"
+#include "netreport.h"
 static char g_dir[MAX_PATH];
 const char *ov_dir(void) { return g_dir; }
+const char *ov_cfg_dir(void) { return g_dir; }
+static NrItem g_rep[16]; static int g_rep_n, g_rep_calls;
+static void on_report(const NrItem *it, int n) { g_rep_calls++; g_rep_n = n; memcpy(g_rep, it, sizeof(NrItem) * (n < 16 ? n : 16)); }
 void ov_log(const char *fmt, ...) { va_list ap; va_start(ap, fmt); printf("  log: "); vprintf(fmt, ap); va_end(ap); printf("\n"); }
 
 static int bad;
@@ -37,6 +41,10 @@ int main(int argc, char **argv) {
     check(np_frames_for(17, 83, 8) == 4, "LAN with a spike to 83 ms p90: 4 (seen in a test, must not raise from 5)");
     check(np_frames_for(90, 100, 8) == 4, "100 ms: 1 + ceil((41.7+8)/16.7) = 4");
     check(np_frames_for(184, 200, 8) == 7, "200 ms (mobile data via the relay): 7");
+    check(np_frames_jit(17, 17, 18, 8, 100) == 2, "jitter: steady LAN (p95 18) stays at 2");
+    check(np_frames_jit(40, 60, 120, 8, 100) == 5 && np_frames_for(40, 60, 8) == 3, "jitter: spiky Wi-Fi (p50 40 / p95 120) 3 -> 5");
+    check(np_frames_jit(40, 60, 400, 8, 100) == 5, "jitter: at most 33 ms more");
+    check(np_frames_jit(40, 60, 120, 8, 0) == 3, "jitter: net_delay_jitter=0 is the old formula");
     if (argc < 2) { printf("need the exe\n"); return 1; }
     uint8_t *exe = (uint8_t *)((uintptr_t)LoadLibraryExA(argv[1], NULL, DONT_RESOLVE_DLL_REFERENCES) & ~(uintptr_t)3);
     if (!exe) { printf("can't map the exe (%lu)\n", GetLastError()); return 1; }
@@ -134,18 +142,21 @@ int main(int argc, char **argv) {
     for (int i = 0; i < 10; i++) { frame++; step((void **)&holder); }
     check(top == 6 && u32(pad5, 4) == 5, "after the ramp lowered it (6 -> 5): not raised back for 1 frame of difference");
 
-    // lowering: a battle that starts at 6 (the game's own ramp), LAN pings (target 2): nothing in the first 10 s, then
-    // one down every 5 s without frozen frames, not below net_delay_min; frozen frames right after a lowering set a floor
+    // lowering: a battle that starts at 6 (the game's own ramp), LAN pings (target 2): in the first 10 s it goes down
+    // one a second (from 1.5 s in) to net_delay_min 2 and stays there; frozen frames right after a lowering set a floor
     static FakePad pad6; pad6 = pad; u32(pad6, 4) = 6; holder = &pad6;
     frame++; step((void **)&holder);
     const DWORD t0 = GetTickCount();
-    uint32_t at9 = 0;
+    uint32_t at1 = 0, at3 = 0, at9 = 0;
     while (GetTickCount() - t0 < 21000) {
         pings(1, 0); frame++; step((void **)&holder); Sleep(10);
+        if (!at1 && GetTickCount() - t0 >= 1000) at1 = u32(pad6, 4);
+        if (!at3 && GetTickCount() - t0 >= 3000) at3 = u32(pad6, 4);
         if (!at9 && GetTickCount() - t0 >= 9000) at9 = u32(pad6, 4);
     }
-    printf("  lowering: at 9 s %u, at 21 s %u\n", at9, u32(pad6, 4));
-    check(at9 == 6 && u32(pad6, 4) == 4, "LAN ping: kept in the first 10 s, then 6 -> 5 -> 4 (5 s apart), not below net_delay_min 4");
+    printf("  lowering: at 1 s %u, at 3 s %u, at 9 s %u, at 21 s %u\n", at1, at3, at9, u32(pad6, 4));
+    check(at1 == 6 && at3 >= 4 && at3 <= 5 && at9 == 3 && u32(pad6, 4) == 2,
+          "LAN ping: battle start goes down one a second (not before 1.5 s) to 3, then to 2 after 15 s of steady ping");
     static FakePad pad7; pad7 = pad; u32(pad7, 4) = 6; holder = &pad7;
     frame++; step((void **)&holder);
     const DWORD t1 = GetTickCount();
@@ -169,6 +180,48 @@ int main(int argc, char **argv) {
     }
     printf("  hold: at 10.5 s %u, at 12.5 s %u\n", at105, u32(pad8, 4));
     check(at105 == 7 && u32(pad8, 4) == 6, "hold: no lowering within 10 s of the game's raise, then 7 -> 6");
+
+    // agreed delay: a battle at 4 on LAN, max 6 for this test
+    np_set_report(on_report, 1500);
+    static FakePad pad9; pad9 = pad; u32(pad9, 4) = 4; holder = &pad9;
+    frame++; step((void **)&holder);
+    for (int i = 0; i < 200; i++) { pings(1, 0); frame++; step((void **)&holder); Sleep(10); }   // ~2 s: the ping is known
+    {   // this PC's pings now carry what it asks for (LAN: 2)
+        uint8_t d[64]; char rx[256]; sockaddr_in from; int fl = sizeof(from);
+        k++; int n = input(d, (uint32_t)k); n += ping(d + n, k, true);
+        sendto(a, (const char *)d, n, 0, (sockaddr *)&sb, sizeof(sb));
+        int r = recvfrom(b, rx, sizeof(rx), 0, (sockaddr *)&from, &fl);
+        const uint8_t *pg = (const uint8_t *)rx + 28;
+        check(r == 52 && pg[0] == 0xC1 && pg[17] == 'X' && pg[18] == 'D' && pg[19] == 1 && pg[20] == 2,
+              "agreed: this PC's pings carry the delay it asks for (2) in the bytes the game doesn't read");
+        check(memcmp(rx, d, 28) == 0 && memcmp(rx + 28, d + 28, 17) == 0, "agreed: the rest of the datagram is the game's, byte for byte");
+        // answer the ping like a rival with the overlay that asks for 5 (raw sendto: our hook would stamp our own value)
+        static auto raw_sendto = (int (WSAAPI *)(SOCKET, const char *, int, int, const sockaddr *, int))GetProcAddress(GetModuleHandleA("ws2_32.dll"), "sendto");
+        uint8_t ans[24]; ping(ans, k, false);
+        ans[17] = 'X'; ans[18] = 'D'; ans[19] = 1; ans[20] = 5; ans[21] = 0; ans[22] = 0;
+        uint8_t x = 0xA5; for (int i = 17; i < 23; i++) x = (uint8_t)((x ^ ans[i]) * 31 + 7); ans[23] = x;
+        raw_sendto(b, (const char *)ans, 24, 0, (sockaddr *)&sa, sizeof(sa));
+        fl = sizeof(from); recvfrom(a, rx, sizeof(rx), 0, (sockaddr *)&from, &fl);
+        int riv = 0;
+        check(np_peers_want(&riv) == 5 && riv >= 1, "agreed: the rival's ask (5) is read from its answer");   // (on loopback the other socket hears our 2 too)
+        uint8_t bad_ans[24]; memcpy(bad_ans, ans, 24); bad_ans[23] ^= 1; bad_ans[20] = 9;   // random stack bytes: wrong checksum
+        raw_sendto(b, (const char *)bad_ans, 24, 0, (sockaddr *)&sa, sizeof(sa));
+        fl = sizeof(from); recvfrom(a, rx, sizeof(rx), 0, (sockaddr *)&from, &fl);
+        check(np_peers_want(&riv) == 5, "agreed: bytes with a wrong checksum (the game's stack junk) are ignored");
+    }
+    for (int i = 0; i < 30; i++) { frame++; step((void **)&holder); Sleep(10); }
+    check(u32(pad9, 4) == 5, "agreed: LAN ping asks 2, the rival asks 5 -> raised to 5 at the battle start");
+    Sleep(2100);   // the rival's ask is older than 2 s: no longer counts, the start lowering takes it back down
+    for (int i = 0; i < 300; i++) { pings(1, 0); frame++; step((void **)&holder); Sleep(10); }
+    check(np_peers_want(nullptr) < 5, "agreed: an ask older than 2 s doesn't count");
+    check(g_rep_calls == 1 && g_rep_n >= 1 && g_rep[0].n >= 20 && g_rep[0].p50 < 50, "path report: once per battle, the rival's ping of the battle so far");
+    {
+        char js[512]; NrItem it{ 0x0100007f, htons(48001), 150.0f, 162.5f, 40 };
+        nr_json(js, sizeof(js), "PAB\"C1-2", &it, 1);
+        check(!strcmp(js, "{\"serial\":\"PABC1-2\",\"rivals\":[{\"ip\":\"127.0.0.1\",\"port\":48001,\"p50\":150.0,\"p90\":162.5,\"n\":40}]}"),
+              "path report: the JSON body (serial cleaned)");
+        printf("  %s\n", js);
+    }
 
     printf("status: %s\n", np_status());
     printf("%s\n", bad ? "FAILED" : "ALL PASS");

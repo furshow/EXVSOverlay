@@ -5,14 +5,23 @@
 struct NetPingConfig {
     bool enabled = false;
     int max = 12;        // never above this (net_delay_max)
-    int min = 4;         // never lowers below this (net_delay_min)
+    int min = 2;         // never lowers below this (net_delay_min; the game starts at 4, the ping can take it down)
     int extra_ms = 8;    // net_delay_ping_ms: safety margin added to half the ping
     int fixed = 0;       // net_delay_fixed: > 0 = this delay for the whole online battle (2..12), nothing changes it
+    bool agree = true;   // net_delay_agree: tell the rivals what delay this PC asks for and use the highest asked
+    int jitter_pct = 100; // net_delay_jitter: % of the ping's spread ((p95 - p50) / 2) added to the margin, 0 = off
 };
 // frames of delay the ping asks for: 1 + ceil(((p90 - 16.7) / 2 + extra) / 16.67)  (p50 unused, logged)
 int np_frames_for(double p50_ms, double p90_ms, int extra_ms);
+// with the ping's spread: + jitter_pct % of (p95 - p50) / 2, at most 2 frames (33 ms) more
+int np_frames_jit(double p50_ms, double p90_ms, double p95_ms, int extra_ms, int jitter_pct);
+// what the rivals' overlays ask for (agreed delay): highest in the last 2 s, 0 = none
+int np_peers_want(int *rivals);
 int np_apply(uint8_t *exe_base, const NetPingConfig &c);   // ND_ON / ND_OFF / ND_MISMATCH / ND_FAILED (netdelay.h)
 const char *np_status(void);
+// a minute into each online battle: the ping to each rival (p50 / p90 of the battle so far), for netreport
+struct NrItem;
+void np_set_report(void (*fn)(const NrItem *items, int n), int after_ms = 60000);
 
 // for the tests: the per-frame step on a PadSync holder, and the RTT the hooks measured so far
 void np_tick(void **holder);

@@ -84,6 +84,8 @@ void result_list_fix_init(void);
 
 // live_patch.cpp (live broadcast for spectators: the game streams every battle to its Live Monitor)
 void live_patch_init(bool enabled);
+void spectate_init(void);   // spectate.cpp: Live Monitor side of Watch (+ SpectateHelperW)
+HMODULE ov_self_module(void);
 bool live_patch_on(void);
 
 // volume.cpp (game volume through this process's Windows audio session)

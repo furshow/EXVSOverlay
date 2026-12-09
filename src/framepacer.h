@@ -9,6 +9,8 @@ struct FramePacerConfig {
 };
 int fp_apply(const FramePacerConfig &c);   // ND_ON / ND_OFF / ND_MISMATCH / ND_FAILED (netdelay.h)
 const char *fp_status(void);
+// bngrw.dll's 60 fps limiter is on (config.ini FramerateLimit=True): the game can't run faster than 60 without vsync
+bool fp_limiter_on(void);
 
 // Time sync inputs (pluggable: lockstep feeds frames in hand from the battle step; rollback can feed its own).
 void fp_feed_in_hand(int frames);      // frames of the rivals' inputs already here at the start of a battle frame
