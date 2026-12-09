@@ -332,6 +332,32 @@ static int battle_rtt(NrItem *out, int cap, LONGLONG now) {
     return k;
 }
 
+// the connection bar: ping (p50 / p90) of the last 5 s and the share of pings sent 1..5 s ago that got no answer
+int np_links(NpLink *out, int cap) {
+    if (!g_hooked) return 0;
+    const LONGLONG now = qpc(), win = g_freq.QuadPart * 5, recent = g_freq.QuadPart * 3, late = g_freq.QuadPart;
+    static float v[kSamples];
+    int k = 0;
+    EnterCriticalSection(&g_cs);
+    for (Peer &p : g_peers) {
+        if (k >= cap || !p.used || !p.last_input || now - p.last_input > recent) continue;
+        int n = 0, answered = 0, lost = 0;
+        for (int i = 0; i < p.s_n; i++) {
+            const Sample &s = p.s[i];
+            if (s.sent < g_since) continue;
+            if (now - s.t <= win) v[n++] = s.ms;
+            if (now - s.sent <= win && now - s.sent > late) answered++;
+        }
+        for (const Req &r : p.req)
+            if (r.used && r.t >= g_since && now - r.t <= win && now - r.t > late) lost++;
+        if (n < 5) continue;
+        std::sort(v, v + n);
+        out[k++] = NpLink{ p.ip, p.port, v[n / 2], v[(n * 9) / 10], answered + lost ? (float)lost / (answered + lost) : 0.0f, n };
+    }
+    LeaveCriticalSection(&g_cs);
+    return k;
+}
+
 bool np_target(int *frames, double *p50o, double *p90o, int *peers) {
     const LONGLONG now = qpc(), win = g_freq.QuadPart * 5, recent = g_freq.QuadPart * 3;
     static float v[kSamples];

@@ -4,7 +4,7 @@
 // (+1 s) ignored; raises at battle start, cap, offline, freeze gate; lowers after 10 s when the ping allows it, with
 // a floor after frames froze. Takes ~45 s (real time).
 //   np_test.exe <vsac29_Release.exe>
-//   build: py -m ziglang c++ -target x86_64-windows-gnu -O2 -std=c++17 -Isrc -o build/np_test.exe test/np_test.cpp src/netping.cpp src/framepacer.cpp src/nettrace.cpp -lws2_32
+//   build: py -m ziglang c++ -target x86_64-windows-gnu -O2 -std=c++17 -Isrc -o build/np_test.exe test/np_test.cpp src/netping.cpp src/netreport.cpp src/framepacer.cpp src/nettrace.cpp -lws2_32 -lwinhttp
 #include <winsock2.h>
 #include <windows.h>
 #include <stdio.h>
@@ -114,6 +114,10 @@ int main(int argc, char **argv) {
     bool got = np_target(&f, &p50, &p90, &peers);
     printf("  measured: p50 %.1f p90 %.1f ms -> %d frames, %d peer(s)\n", p50, p90, f, peers);
     check(got && peers == 1 && p50 >= 140 && p50 < 200 && f >= 5, "RTT from the pings: ~150 ms -> 5+ frames, 1 rival");
+    NpLink lk[4]; int nl = np_links(lk, 4);
+    printf("  connection bar: %d link(s), p50 %.1f p90 %.1f lost %.0f%% n %d\n", nl, nl ? lk[0].p50 : 0, nl ? lk[0].p90 : 0, nl ? lk[0].loss * 100 : 0, nl ? lk[0].n : 0);
+    check(nl == 1 && lk[0].p50 >= 140 && lk[0].p50 < 200 && lk[0].p90 >= lk[0].p50 && lk[0].loss < 0.01f && lk[0].n >= 5,
+          "connection bar: one rival, its ping of the last 5 s, nothing lost");
 
     // a new battle (other PadSync): the pings above were before it; raises one per frame up to min(target, max 6)
     static FakePad pad2; pad2 = pad; u32(pad2, 4) = 4; holder = &pad2;
