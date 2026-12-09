@@ -5,6 +5,56 @@ section of the released version as the release notes.
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-09
+### Live (experimental, public testing)
+- **Watch a live battle** from the EXVS Launcher's Live page (launcher 1.9.0): the Live Monitor of this PC plays a
+  battle that another player shares on the card server, with the game's own LIVE MONITOR screen. Everything runs in
+  the overlay of the Live Monitor: no LiteMonitor needed to watch. A Live Monitor started to watch skips the I/O board
+  check (battle in ~8 s from its start; 1-3 s when it is already open). A battle that is half over, or just ended,
+  plays from its start.
+- **1 on 1 lives**: with `live_broadcast=1` a 1 on 1 battle now also streams its frames (it only sent the awakening
+  data, so watching it went back to the menu after the VS screen).
+- **The end of the battle is shown**: frames go at most 2 s ahead of what the Live Monitor shows, so it no longer ends
+  the battle 10 s early.
+### Online
+- **Delay down to 2 at the start of a battle.** The game starts every online battle at 4; with delay from ping on, it
+  now also goes down from there to what the ping asks, one frame a second in the first 10 s, never below
+  `net_delay_min` (now 2 by default, was 4). At the start it stops at 3; it goes to 2 only after the ping has asked for 2 for 15 s in a row
+  with no frozen frame (a LAN test went straight to 2 and the first ping spike froze 10% of the first 30 s). Frames freezing right after a
+  lowering keep it up for the rest of the battle; any raise in the battle stops the start lowering.
+- **Early input send (off by default; About tab or `net_early_send=1`).** The game writes this PC's input in the
+  battle step and sends it in a separate network update; when that update runs first, the input waited a frame.
+  Now the same send runs once more right after the input is written (the game's own send loop: it only sends what
+  each rival hasn't been sent). Only on the network update's thread, in an online battle. The log says every 30 s
+  how many inputs left early.
+- **Agreed delay (on by default; About tab or `net_delay_agree=0` to turn it off).** Each PC's delay is what keeps
+  its rivals from freezing (its inputs leave that many frames ahead), so one PC at 2 against one at 5 kept the second
+  waiting. Now every PC says the delay its ping asks for inside the game's own pings (bytes 17-23 of the `C1 05`
+  chunk, which the game fills with stack leftovers and never reads; magic + checksum), and the target is the highest
+  asked by it and its battle rivals in the last 2 s. 2v2 rooms end up all at the same delay. Rivals without the
+  overlay send nothing and change nothing; pings to the Live Monitor are left alone.
+- **Jitter in the delay margin (`net_delay_jitter`, 100 by default; 0 = off).** The margin adds that % of half the
+  ping's spread (p95 - p50), at most 33 ms: a steady connection keeps its delay, one with spikes (Wi-Fi, mobile data)
+  gets a frame or two more instead of freezing.
+- **Path ping report (on by default; `net_report=0` to turn it off).** A minute into each online battle the ping
+  measured to each rival (p50 / p90) goes to the card server of `config.ini` (`POST /ui/net/rtt`, from a helper
+  process like the replay upload). The server learns per pair of players how fast the direct path and each relay
+  are, and sends the next room of that pair the fastest way (e.g. Mexico - Argentina through the Santiago relay
+  when it was measured faster than direct). Only the rivals' addresses, the ping and the cabinet serial are sent.
+- **IPv6 between overlays (on by default; About tab or `net_ipv6=0` to turn it off).** About 3 in 4 cabinets that
+  reached the card server did it over IPv6 (260 of 355 in its log, 2026-12-08). The game only speaks IPv4, so players
+  behind a CGNAT or mobile data often go through the relay. When both PCs have a public IPv6 and this overlay, they
+  tell each other their IPv6 address over the IPv4 path the game already uses, probe both paths four times a
+  second, and the battle's datagrams go over IPv6 while it answers and isn't more than `net_ipv6_margin` ms (5)
+  slower; the game still sees the rival's IPv4 address. IPv6 silent for 0.7 s, or slower by more than a frame for 3 s: back to IPv4
+  (tried again after 10 s). Rivals without IPv6 or without the overlay play over IPv4 as before. Needs the agreed
+  delay on (the overlays find each other by its mark).
+### Display
+- **Vsync off (off by default; About tab or `vsync_off=1`).** Present with sync interval 0: a frame shows as soon as
+  it is ready (less input lag, the picture can tear). Only while the loader's 60 fps limiter is on
+  (`FramerateLimit=True`), since without it vsync is what holds the game at 60.
+
+
 ## [1.3.3] - 2026-12-07
 ### Online
 - **`net_delay_max` is 12 by default** (was 9). The delay only goes as high as the ping (or late inputs) ask, so

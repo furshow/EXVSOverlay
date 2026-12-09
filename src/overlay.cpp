@@ -27,6 +27,15 @@
 #include "netredund.h"
 #include "framepacer.h"
 #include "netping.h"
+#include "netreport.h"
+#include "netv6.h"
+#include "earlysend.h"
+#ifndef DXGI_PRESENT_ALLOW_TEARING
+#define DXGI_PRESENT_ALLOW_TEARING 0x00000200UL
+#endif
+#ifndef DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING
+#define DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING 2048
+#endif
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
@@ -51,6 +60,7 @@ void ov_log(const char *fmt, ...) {
 }
 
 const char *ov_dir(void) { return g_dir; }
+HMODULE ov_self_module(void);
 
 // ---------------------------------------------------------------------------------------------
 // XInput proxy
@@ -418,12 +428,32 @@ static void render_overlay(IDXGISwapChain *sc_base) {
     g_alloc_fence[idx] = g_fence_value;
 }
 
+// Vsync off (vsync_off=1): Present with sync interval 0, so a finished frame shows at once instead of waiting for the
+// next screen refresh (less input lag; the picture can tear). Only while bngrw.dll's 60 fps limiter is on
+// (config.ini FramerateLimit=True): without it vsync is what holds the game at 60 and it would run too fast.
+static volatile bool g_vsync_off;
+void ov_set_vsync_off(bool on) { g_vsync_off = on; }
+static UINT present_sync(IDXGISwapChain *sc, UINT sync, UINT *flags) {
+    static int logged;   // 1 = applied, 2 = refused (no limiter)
+    if (!g_vsync_off || sync == 0 || (*flags & DXGI_PRESENT_TEST)) return sync;
+    if (!fp_limiter_on()) {
+        if (logged != 2) { logged = 2; ov_log("vsync off: not applied, bngrw.dll's 60 fps limiter is off (config.ini FramerateLimit)"); }
+        return sync;
+    }
+    DXGI_SWAP_CHAIN_DESC d;
+    const bool tearing = SUCCEEDED(sc->GetDesc(&d)) && d.Windowed && (d.Flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING);
+    if (tearing) *flags |= DXGI_PRESENT_ALLOW_TEARING;
+    if (logged != 1) { logged = 1; ov_log("vsync off: Present sync %u -> 0%s", sync, tearing ? " (tearing allowed)" : ""); }
+    return 0;
+}
 static HRESULT STDMETHODCALLTYPE hk_present(IDXGISwapChain *sc, UINT sync, UINT flags) {
     if (!(flags & DXGI_PRESENT_TEST)) { up_frame(sc); render_overlay(sc); }
+    sync = present_sync(sc, sync, &flags);
     return oPresent(sc, sync, flags);
 }
 static HRESULT STDMETHODCALLTYPE hk_present1(IDXGISwapChain1 *sc, UINT sync, UINT flags, const DXGI_PRESENT_PARAMETERS *p) {
     if (!(flags & DXGI_PRESENT_TEST)) { up_frame(sc); render_overlay(sc); }
+    sync = present_sync(sc, sync, &flags);
     return oPresent1(sc, sync, flags, p);
 }
 static HRESULT STDMETHODCALLTYPE hk_resize_buffers(IDXGISwapChain *sc, UINT n, UINT w, UINT h, DXGI_FORMAT f, UINT fl) {
@@ -507,6 +537,7 @@ void ov_set_window(int w, int h, bool borderless) {
 // ---------------------------------------------------------------------------------------------
 static bool g_is_helper;   // this DLL was loaded by rundll32 for RestartHelperW
 static HMODULE g_self;
+HMODULE ov_self_module(void) { return g_self; }
 
 static void restart_file(wchar_t *out, size_t n) {
     wchar_t dir[MAX_PATH]; MultiByteToWideChar(CP_ACP, 0, g_dir, -1, dir, MAX_PATH);
@@ -636,6 +667,7 @@ static DWORD WINAPI init_thread(LPVOID) {
     result_list_fix_init();   // game closing after an online match with an empty results list (menu disabled too)
     vol_init(menu_volume(), menu_mute());   // game volume from EXVSOverlay.ini (menu disabled too)
     drive_map_init();  // Live Monitor: G:/ F:/ for every file call, so its resource downloads work (menu disabled too)
+    spectate_init();   // Live Monitor: watch a live battle from the card server (EXVS Launcher Watch; menu disabled too)
     if (!menu_enabled()) { ov_log("overlay disabled in EXVSOverlay.ini (enabled=0)"); return 0; }
     focus_init();                         // keyboard / controller while the game isn't focused
     if (menu_hud_enabled()) hud_init();   // hide-HUD detours: early, before the game draws any HUD
@@ -675,18 +707,28 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
             const int fixed = (int)GetPrivateProfileIntA("Overlay", "net_delay_fixed", 0, ini);   // > 0: one delay all battle
             if (fixed > 0) { nd.enabled = true; nd.min = nd.max = fixed; }   // the game's ramp stays near it too
             nd_apply((uint8_t *)GetModuleHandleW(NULL), nd);
+            NetV6Config v6;   // IPv6 path between overlays: first, so its hooks are the innermost
+            v6.enabled = GetPrivateProfileIntA("Overlay", "net_ipv6", 1, ini) != 0;
+            GetPrivateProfileStringA("Overlay", "net_ipv6_addr", "", v6.force_addr, sizeof(v6.force_addr), ini);
+            v6.margin_ms = (int)GetPrivateProfileIntA("Overlay", "net_ipv6_margin", v6.margin_ms, ini);
+            nv6_apply((uint8_t *)GetModuleHandleW(NULL), v6);
             NetPingConfig np;   // start / raise the delay from the measured ping (phase 2)
             np.enabled = nd.enabled && GetPrivateProfileIntA("Overlay", "net_delay_ping", 1, ini) != 0;
             np.max = nd_sanitize(nd).max;
             np.min = nd_sanitize(nd).min;
             np.extra_ms = (int)GetPrivateProfileIntA("Overlay", "net_delay_ping_ms", np.extra_ms, ini);
+            np.agree = GetPrivateProfileIntA("Overlay", "net_delay_agree", 1, ini) != 0;   // tell the rivals, use the highest asked
+            np.jitter_pct = (int)GetPrivateProfileIntA("Overlay", "net_delay_jitter", np.jitter_pct, ini);   // % of the ping spread in the margin
             if (fixed > 0) { np.enabled = true; np.fixed = fixed; }
+            nr_set_enabled(GetPrivateProfileIntA("Overlay", "net_report", 1, ini) != 0);   // path ping to the card server
+            np_set_report(nr_send);
             np_apply((uint8_t *)GetModuleHandleW(NULL), np);
             FramePacerConfig fp;   // 60.000 Hz pacer in place of the loader's limiter + time sync (phase 3)
             fp.enabled = GetPrivateProfileIntA("Overlay", "frame_pacer", 0, ini) != 0;
             fp.time_sync = fp.enabled && np.enabled && GetPrivateProfileIntA("Overlay", "time_sync", 0, ini) != 0;
             fp.max_us = (int)GetPrivateProfileIntA("Overlay", "time_sync_max_us", fp.max_us, ini);
             fp_apply(fp);
+            es_apply((uint8_t *)GetModuleHandleW(NULL), GetPrivateProfileIntA("Overlay", "net_early_send", 0, ini) != 0);   // newest input sent in the same frame
         }
         {   // input redundancy (menu disabled too); before the trace so the trace logs the game's own datagrams
             NetRedundConfig nr;
@@ -696,7 +738,9 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
             nr.max_bytes = (int)GetPrivateProfileIntA("Overlay", "net_redundancy_bytes", nr.max_bytes, ini);
             netredund_init(nr);
         }
+        ov_set_vsync_off(GetPrivateProfileIntA("Overlay", "vsync_off", 0, ini) != 0);   // Present sync 0 (menu disabled too)
         if (GetPrivateProfileIntA("Overlay", "net_trace", 0, ini)) nettrace_init();   // read-only traffic trace
+        live_patch_init(GetPrivateProfileIntA("Overlay", "live_broadcast", 0, ini) != 0);   // spectating (menu disabled too)
 
         HANDLE t = CreateThread(NULL, 0, init_thread, NULL, 0, NULL);
         if (t) CloseHandle(t);

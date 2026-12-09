@@ -11,6 +11,9 @@
 #include "menu.h"
 #include "netdelay.h"
 #include "netredund.h"
+#include "earlysend.h"
+#include "netv6.h"
+void ov_set_vsync_off(bool on);   // overlay.cpp
 #include "netping.h"
 #include "framepacer.h"
 #include "framedata.h"
@@ -60,10 +63,14 @@ struct Config {
     bool mute = false;
     bool net_delay = true;         // online input delay ramp (net_delay*, applied at game start)
     bool net_delay_ping = true;    // start / raise the delay from the measured ping (with net_delay)
+    bool net_delay_agree = true;   // tell the rivals the delay this PC asks for, use the highest asked (applied at game start)
+    bool net_ipv6 = true;          // IPv6 path to rivals with this overlay and IPv6 (applied at game start)
     int net_delay_fixed = 0;       // > 0: this delay for the whole online battle (overrides the two above)
     bool net_redundancy = false;   // repeat unacked inputs in each battle datagram (applied at game start)
     bool frame_pacer = false;      // 60.000 Hz deadline in place of bngrw.dll's limiter (applied at game start)
     bool time_sync = false;        // with frame_pacer + delay from ping: slow down a little while rivals' inputs run short
+    bool net_early_send = false;   // send the newest battle input right after the game writes it (applied at game start)
+    bool vsync_off = false;        // Present with sync interval 0 (live; only with the loader's 60 fps limiter on)
 };
 static Config cfg;
 static char ini_path[MAX_PATH];
@@ -115,7 +122,11 @@ static void save_config(void) {
     ini_set("net_delay", "%.0f", cfg.net_delay);
     ini_set("net_redundancy", "%.0f", cfg.net_redundancy);
     ini_set("net_delay_ping", "%.0f", cfg.net_delay_ping);
+    ini_set("net_delay_agree", "%.0f", cfg.net_delay_agree);
+    ini_set("net_ipv6", "%.0f", cfg.net_ipv6);
     ini_set("net_delay_fixed", "%.0f", cfg.net_delay_fixed);
+    ini_set("net_early_send", "%.0f", cfg.net_early_send);
+    ini_set("vsync_off", "%.0f", cfg.vsync_off);
     ini_set("frame_pacer", "%.0f", cfg.frame_pacer);
     ini_set("time_sync", "%.0f", cfg.time_sync);
     ini_set("frame_meter", "%.0f", cfg.fd_meter);
@@ -184,7 +195,11 @@ void menu_load_config(void) {
     ini_get_bool("net_delay", &cfg.net_delay);
     ini_get_bool("net_redundancy", &cfg.net_redundancy);
     ini_get_bool("net_delay_ping", &cfg.net_delay_ping);
+    ini_get_bool("net_delay_agree", &cfg.net_delay_agree);
+    ini_get_bool("net_ipv6", &cfg.net_ipv6);
     ini_get_int("net_delay_fixed", &cfg.net_delay_fixed);
+    ini_get_bool("net_early_send", &cfg.net_early_send);
+    ini_get_bool("vsync_off", &cfg.vsync_off);
     ini_get_bool("frame_pacer", &cfg.frame_pacer);
     ini_get_bool("time_sync", &cfg.time_sync);
     ini_get_bool("frame_meter", &cfg.fd_meter);
@@ -1539,8 +1554,19 @@ static void tab_about(void) {
     hint("With adaptive delay on: times the pings to the rival PCs and, at the start of each battle, raises the delay "
          "to what the ping needs right away instead of waiting for the first freezes (later, too, if the ping goes up). "
          "It brings it back down too, one step every 5 s while the ping allows 2 fewer frames and nothing freezes "
-         "(the game's own lowering almost never fires). Margin: net_delay_ping_ms in EXVSOverlay.ini (8 ms).");
+         "(the game's own lowering almost never fires). At the start of a battle it also goes down from the game's 4 to what the ping "
+         "asks, down to 2 on LAN or with close rivals (net_delay_min). Margin: net_delay_ping_ms in EXVSOverlay.ini (8 ms), plus "
+         "net_delay_jitter % (100) of the ping's spread, so a connection with spikes gets a frame or two more.");
     ImGui::TextDisabled("Now:"); ImGui::SameLine(); ImGui::TextWrapped("%s", np_status());
+    if (ImGui::Checkbox("Agree the delay with the rivals (next game start)", &cfg.net_delay_agree)) save_config();
+    hint("Your delay keeps the RIVALS from freezing (your inputs leave that many frames ahead), so if you play at 2 and the "
+         "rival at 5, the rival keeps waiting for you. With this on, each PC tells the others the delay its ping asks for, "
+         "inside the game's own pings, and all use the highest. Rivals without this overlay just don't take part.");
+    if (ImGui::Checkbox("IPv6 with rivals that have it (next game start)", &cfg.net_ipv6)) save_config();
+    hint("When you and a rival both have a public IPv6 and this overlay, the battle goes straight between your PCs over "
+         "IPv6: no NAT, no relay. Only while it answers and isn't slower than the usual path; else IPv4 as always. "
+         "Needs \"Agree the delay\" on (that is how the overlays find each other).");
+    ImGui::TextDisabled("IPv6:"); ImGui::SameLine(); ImGui::TextWrapped("%s", nv6_status());
     bool fixed_on = cfg.net_delay_fixed > 0;
     if (ImGui::Checkbox("Fixed delay (next game start)", &fixed_on)) { cfg.net_delay_fixed = fixed_on ? 6 : 0; save_config(); }
     if (fixed_on) {
@@ -1564,6 +1590,15 @@ static void tab_about(void) {
     hint("With frame pacer and delay from ping on: while the rivals' inputs arrive just in time, this PC waits up to 1 ms more per "
          "frame so both PCs run at the same pace instead of one freezing now and then. Max: time_sync_max_us in EXVSOverlay.ini.");
     ImGui::TextDisabled("Now:"); ImGui::SameLine(); ImGui::TextWrapped("%s", fp_status());
+    if (ImGui::Checkbox("Early input send (next game start)", &cfg.net_early_send)) save_config();
+    hint("Sends your newest input to the other PCs as soon as the game writes it, instead of with the next network update "
+         "(that can be up to one frame later). Inputs keep their frames; only the moment they leave changes, and each PC can "
+         "use it on its own. The log says every 30 s how many inputs left early: if none do, this PC already sends them in time.");
+    ImGui::TextDisabled("Now:"); ImGui::SameLine(); ImGui::TextWrapped("%s", es_status());
+    if (ImGui::Checkbox("Vsync off", &cfg.vsync_off)) { ov_set_vsync_off(cfg.vsync_off); save_config(); }
+    hint("Each frame shows as soon as it is ready instead of waiting for the next screen refresh: less input lag, but the "
+         "picture can tear. The game stays at 60 fps through the loader's limiter (config.ini FramerateLimit=True); "
+         "with that limiter off this does nothing, because vsync is then what holds the game at 60.");
     section("Replays");
     if (ImGui::Checkbox("Send match replays to the card server", &cfg.upload_replays)) save_config();
     hint("Replays saved on this PC (Class Match G, your own Live Monitor) go to the card server of config.ini, so its Battle History "
