@@ -1,7 +1,7 @@
 // Test of the delay from ping: the formula; the hook on a copy of the game exe mapped as an image (call site
 // rewritten, the stub runs our step and then the game's real local-input step on a fake PadSync); pings over UDP
 // loopback through this exe's own sendto / recvfrom imports giving the RTT; pings from before the battle frames move
-// (+1 s) ignored; raises at battle start, cap, offline, freeze gate; lowers after 10 s when the ping allows it, with
+// (+1 s) ignored; raises at battle start, cap, offline, LAN / In Store (+0xC4 lock); lowers after 10 s when the ping allows it, with
 // a floor after frames froze. Takes ~45 s (real time).
 //   np_test.exe <vsac29_Release.exe>
 //   build: py -m ziglang c++ -target x86_64-windows-gnu -O2 -std=c++17 -Isrc -o build/np_test.exe test/np_test.cpp src/netping.cpp src/netreport.cpp src/framepacer.cpp src/nettrace.cpp -lws2_32 -lwinhttp
@@ -97,9 +97,9 @@ int main(int argc, char **argv) {
         u32(pad, 4) = 5; frame++; step((void **)&holder);
         check(u32(pad, 4) == 7, "fixed: the game's ramp lowered it to 5, back to 7");
         u32(pad, 4) = 9; pad.b[0xC4] = 1; frame++; step((void **)&holder);
-        check(u32(pad, 4) == 9, "fixed: freeze gate set, not touched");
+        check(u32(pad, 4) == 7, "fixed: LAN / In Store battle (game's raise locked, +0xC4 set): still 7");
         pad.b[0xC4] = 0; frame++; step((void **)&holder);
-        check(u32(pad, 4) == 7, "fixed: gate clear, back to 7");
+        check(u32(pad, 4) == 7, "fixed: lock clear, still 7");
         for (int i = 0; i < 20; i++) { pings(1, 0); frame++; step((void **)&holder); Sleep(10); }
         check(u32(pad, 4) == 7, "fixed: LAN pings don't lower it");
         static FakePad off1; off1 = pad; u32(off1, 4) = 4; *(uint64_t *)(off1.b + 0x28) = 1; holder = &off1;
@@ -134,9 +134,11 @@ int main(int argc, char **argv) {
     static FakePad pad3; pad3 = pad; u32(pad3, 4) = 4; *(uint64_t *)(pad3.b + 0x28) = 1; holder = &pad3;
     for (int i = 0; i < 10; i++) { frame++; step((void **)&holder); }
     check(u32(pad3, 4) == 4, "offline (one peer): untouched");
+    // LAN / In Store: the battle setup sets +0xC4 (the game's own raise locked); this raises it all the same
     static FakePad pad4; pad4 = pad; u32(pad4, 4) = 4; pad4.b[0xC4] = 1; holder = &pad4;
+    step((void **)&holder); frame++; step((void **)&holder); Sleep(1100); pings(12, 150);
     for (int i = 0; i < 10; i++) { frame++; step((void **)&holder); }
-    check(u32(pad4, 4) == 4, "freeze gate set: untouched");
+    check(u32(pad4, 4) == (uint32_t)(f < 6 ? f : 6), "LAN / In Store battle (game's raise locked, +0xC4 set): raised to the target too");
     // the game's ramp lowered pad2 below the target: only raise again if the ping asks for 2 more
     static FakePad pad5; pad5 = pad; u32(pad5, 4) = 4; holder = &pad5;   // same battle all along
     step((void **)&holder); frame++; step((void **)&holder); Sleep(1100); pings(12, 150);   // registered, then frames move

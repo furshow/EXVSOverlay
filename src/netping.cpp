@@ -15,7 +15,8 @@
 //  - Once per battle frame (call of the local-input step at 0xDD5E03, battle controller) the delay goes up by one
 //    while it is below the target: right away in the first 10 s after the battle frames start moving, later only
 //    if the target stayed above for 2 s, at most once a second, never above net_delay_max. Raising is exactly what the game's own PadDelayInc
-//    (0x32F440) does: `inc [PadSync+4]`, with the same checks (more than one peer, freeze gate +0xC4 clear).
+//    (0x32F440) does: `inc [PadSync+4]`, with its peer check (more than one peer), but also in LAN / In Store battles, where the game
+//    locks its own raise (+0xC4 set, see np_tick).
 //  - Lowering: the game's PadDelayDec (0x32F490) skips the `dec` as soon as one rival's inputs for the next `delay`
 //    frames are all here, which on a good connection is always: in the tests the game's ramp never lowered, so one
 //    LAN hiccup kept a battle at 8. Here, after the first 10 s: down by one (the same `dec [PadSync+4]`) when the
@@ -427,7 +428,12 @@ void np_tick(void **holder) {
         NrItem it[kPeers]; const int k = battle_rtt(it, kPeers, now);
         if (k) g_report(it, k);
     }
-    if (*(uint8_t *)(pad + 0xC4)) return;         // freeze gate (as PadDelayInc)
+    // pad+0xC4 is NOT a freeze: the battle setup (0x86B6F1..0x86B712 -> 0x32FAB0) sets it once per battle when the mode
+    // flag [[battle+0x5E8]+0x528] is 1 (LAN / In Store, what EasyTier and Radmin players use) and it only blocks the
+    // game's own raise (PadDelayInc). Up to 1.4.0 this returned here too, so in those battles nothing moved the delay:
+    // stuck at 4 (the debug keyDelay start is skipped by netdelay.cpp), net_delay_fixed ignored, no ping timed, 38%
+    // frozen frames over EasyTier. Inputs are frame-tagged, so setting the delay here is as safe as in any battle; with
+    // the game's raise locked, this is the only thing that adapts it.
     if (g_cfg.fixed) {                            // fixed delay: set it at the start, put it back if the game's ramp moves it
         if ((int)delay != g_cfg.fixed) {
             ov_log("net delay fixed: %u -> %d (%s)", delay, g_cfg.fixed, now - g_t0 < g_freq.QuadPart * 2 ? "battle start" : "the game's ramp moved it");
