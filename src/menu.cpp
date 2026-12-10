@@ -15,6 +15,7 @@
 #include "netv6.h"
 void ov_set_vsync_off(bool on);   // overlay.cpp
 #include "netping.h"
+#include "netreport.h"
 #include "framepacer.h"
 #include "framedata.h"
 
@@ -841,6 +842,9 @@ static bool net_bar_active(void) {
                 if (x.ip < y.ip || (x.ip == y.ip && x.port <= y.port)) break;
                 NpLink t = x; x = y; y = t;
             }
+        uint32_t ips[8]; uint16_t ports[8];
+        for (int i = 0; i < net_links_n; i++) { ips[i] = net_links[i].ip; ports[i] = net_links[i].port; }
+        nn_lookup(ips, ports, net_links_n);   // their names, from the card server (in the background)
     }
     return net_links_n > 0;
 }
@@ -860,13 +864,22 @@ static void draw_net_bar(UINT w, UINT h) {
     if (ImGui::Begin("##netbar", NULL, movable_flags(ImGuiWindowFlags_AlwaysAutoResize))) {
         if (!live) ImGui::TextDisabled("Connection bar (shows in online battles)");
         const float bh = ImGui::GetTextLineHeight(), bw = bh * 0.22f, gap = bh * 0.12f;
+        // the bars start in one column after the longest name
+        float name_w = ImGui::CalcTextSize("Player 8").x;
+        for (int i = 0; i < net_links_n && live; i++) {
+            char who[48];
+            if (nn_name(net_links[i].ip, net_links[i].port, who, sizeof(who))) name_w = fmaxf(name_w, ImGui::CalcTextSize(who).x);
+        }
+        name_w += ImGui::GetStyle().WindowPadding.x + ImGui::GetStyle().ItemSpacing.x;
         for (int i = 0; i < net_links_n && live; i++) {
             const NpLink &l = net_links[i];
             const int bars = net_bars(l);
             const ImU32 on = bars >= 4 ? IM_COL32(64, 210, 96, 255) : bars == 3 ? IM_COL32(170, 220, 64, 255)
                            : bars == 2 ? IM_COL32(240, 190, 48, 255) : IM_COL32(236, 64, 64, 255);
-            ImGui::Text("Player %d", i + 1);
-            ImGui::SameLine();
+            char who[48];
+            if (!nn_name(l.ip, l.port, who, sizeof(who)) || !who[0]) snprintf(who, sizeof(who), "Player %d", i + 1);
+            ImGui::TextUnformatted(who);
+            ImGui::SameLine(name_w);
             ImVec2 p = ImGui::GetCursorScreenPos();
             ImDrawList *dl = ImGui::GetWindowDrawList();
             for (int k = 0; k < 4; k++) {
