@@ -11,7 +11,11 @@
 // call, 0xDD5E0F), with the session the network update last used. The records are not changed: the loop only sends
 // what each rival hasn't been sent, so the regular call later just finds nothing new (or the next input).
 // Guards: only in an online battle (2+ PCs in the pad sync), only on the thread the network update runs on, only
-// with the session it used less than 100 ms ago for this same battle. Anything else: the game runs as before.
+// with the session it used in this same frame (since the last local step, less than 100 ms ago) for this same battle,
+// and only when the session's rival list reads as a sound list (committed readable memory, next/prev agree, closes on
+// its head): at a battle start the game can rebuild it between the two steps, and a remembered pointer to the old
+// one read freed memory (a crash on a friend's PC, 2026-12-09). A list that doesn't look right turns the early send
+// off until the next battle. Anything else: the game runs as before.
 // The log says every 30 s how many inputs left early, so it can be measured (if none do, the order is already the
 // good one on this PC and the option does nothing).
 // Idea: ServerOmega's exvs2-client hook ("EarlyInputSend"); own code.
@@ -42,9 +46,11 @@ LARGE_INTEGER g_freq;
 void *volatile g_holder, *volatile g_session;
 volatile DWORD g_tid;
 volatile LONGLONG g_when;
+volatile bool g_fresh;         // the network update ran since the last local step (this frame)
+void *g_bad_holder;            // the battle whose rival list didn't look right: no early send in it
 // stats
 LONG g_ticks, g_early_frames, g_inputs, g_other_thread, g_stale;
-LONG g_tot_frames, g_tot_inputs;
+LONG g_tot_frames, g_tot_inputs, g_bad_lists;
 LONGLONG g_report_t;
 
 LONGLONG qpc(void) { LARGE_INTEGER t; QueryPerformanceCounter(&t); return t.QuadPart; }
@@ -68,13 +74,40 @@ uint8_t *alloc_exec_near(uint8_t *near_) {
     return nullptr;
 }
 
-// sum of the "next frame to send" counters of every rival node of the session (what the send loop moves on)
-uint64_t sent_sum(void *session) {
+// committed, readable memory for [p, p+n)? One region remembered (rival nodes sit on the same heap); forgotten at
+// every local step, so a region freed since then is asked again
+uintptr_t g_rlo, g_rhi;
+bool readable(const void *p, size_t n) {
+    const uintptr_t a = (uintptr_t)p;
+    if (a < 0x10000 || (a & 7) || a + n < a) return false;
+    if (a >= g_rlo && a + n <= g_rhi) return true;
+    MEMORY_BASIC_INFORMATION mi;
+    if (!VirtualQuery(p, &mi, sizeof(mi)) || mi.State != MEM_COMMIT || (mi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) ||
+        !(mi.Protect & (PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE |
+                        PAGE_EXECUTE_WRITECOPY))) return false;
+    const uintptr_t lo = (uintptr_t)mi.BaseAddress, hi = lo + mi.RegionSize;
+    if (a + n > hi) return false;
+    g_rlo = lo; g_rhi = hi;
+    return true;
+}
+
+// sum of the "next frame to send" counters of every rival node of the session (what the send loop moves on).
+// The session's rival list is an MSVC std::list (node: next +0, prev +8; the counter at +0x18): false when it doesn't
+// read as one (unreadable node, next/prev don't agree, no way back to the head in 64 nodes)
+bool sent_sum(void *session, uint64_t *out) {
+    if (!readable((uint8_t *)session + 8, 8)) return false;
     uint8_t *head = *(uint8_t **)((uint8_t *)session + 8);
-    if (!head) return 0;
-    uint64_t s = 0; int n = 0;
-    for (uint8_t *node = *(uint8_t **)head; node && node != head && n < 64; node = *(uint8_t **)node, n++) s += rd32(node + 0x18);
-    return s;
+    if (!readable(head, 16)) return false;
+    uint64_t s = 0;
+    uint8_t *prev = head, *node = *(uint8_t **)head;
+    for (int n = 0; node != head; n++) {
+        if (n >= 64 || !readable(node, 0x1C) || *(uint8_t **)(node + 8) != prev) return false;
+        s += rd32(node + 0x18);
+        prev = node; node = *(uint8_t **)node;
+    }
+    if (*(uint8_t **)(head + 8) != prev) return false;
+    *out = s;
+    return true;
 }
 
 void report_if_due(LONGLONG now) {
@@ -90,7 +123,7 @@ void report_if_due(LONGLONG now) {
 
 // pre-hook of the send loop call in the network update: remember what it was called with
 void on_net(void *holder, void *session) {
-    g_holder = holder; g_session = session; g_tid = GetCurrentThreadId(); g_when = qpc();
+    g_holder = holder; g_session = session; g_tid = GetCurrentThreadId(); g_when = qpc(); g_fresh = true;
 }
 
 // pre-hook of the call right after the local step (rcx = the battle, from rbx)
@@ -102,14 +135,22 @@ void after_local(uint8_t *battle) {
     if (!pad || *(uint64_t *)(pad + 0x28) <= 1) return;   // offline: nothing to send
     const LONGLONG now = qpc();
     report_if_due(now);
+    const bool fresh = g_fresh;                            // a network update since the last local step?
+    g_fresh = false;
     if (holder != g_holder || !g_session) return;          // no network update seen for this battle yet
     g_ticks++;
     if (GetCurrentThreadId() != g_tid) { g_other_thread++; return; }
-    if (now - g_when > g_freq.QuadPart / 10) { g_stale++; return; }
-    const uint64_t before = sent_sum(g_session);
+    if (!fresh || now - g_when > g_freq.QuadPart / 10) { g_stale++; return; }
+    if (holder == g_bad_holder) return;
+    g_rlo = g_rhi = 0;
+    uint64_t before = 0, after = 0;
+    if (!sent_sum(g_session, &before)) {
+        g_bad_holder = holder; g_bad_lists++;
+        ov_log("net early send: the game's rival list didn't look right, off for this battle (the game sends as usual)");
+        return;
+    }
     g_send(holder, g_session);
-    const uint64_t after = sent_sum(g_session);
-    if (after > before) {
+    if (sent_sum(g_session, &after) && after > before) {
         g_early_frames++; g_inputs += (LONG)(after - before);
         g_tot_frames++; g_tot_inputs += (LONG)(after - before);
     }
@@ -183,7 +224,8 @@ void es_set_send_for_test(void (*fn)(void *, void *)) { g_send = (SendLoopFn)fn;
 const char *es_status(void) {
     static char s[260];
     if (!g_send) return g_status;
-    snprintf(s, sizeof(s), "%s. So far: %ld frames sent inputs early (%ld inputs)%s", g_status, g_tot_frames, g_tot_inputs,
-             g_other_thread ? "; network update on another thread: skipped" : "");
+    snprintf(s, sizeof(s), "%s. So far: %ld frames sent inputs early (%ld inputs)%s%s", g_status, g_tot_frames, g_tot_inputs,
+             g_other_thread ? "; network update on another thread: skipped" : "",
+             g_bad_lists ? "; a rival list didn't look right: off for that battle" : "");
     return s;
 }
