@@ -430,6 +430,15 @@ bool nv6_apply(uint8_t *iat_base, const NetV6Config &c) {
 
 const char *nv6_status(void) { return g_status; }
 
+int nv6_path(uint32_t ip, uint16_t port) {
+    if (!g_freq.QuadPart) return 0;   // off (nv6_apply never ran)
+    int r = 0;
+    EnterCriticalSection(&g_cs);
+    if (Peer *p = peer4(ip, port, false)) r = p->up ? 2 : (p->mark ? 1 : 0);
+    LeaveCriticalSection(&g_cs);
+    return r;
+}
+
 NetV6Stats nv6_stats(void) {
     NetV6Stats s{};
     EnterCriticalSection(&g_cs);

@@ -23,6 +23,10 @@ const char *np_status(void);
 struct NrItem;
 void np_set_report(void (*fn)(const NrItem *items, int n), int after_ms = 60000);
 
+// connection bar (menu.cpp): each battle rival of the last 3 s, its ping over the last 5 s of this battle
+struct NpLink { uint32_t ip; uint16_t port; float p50, p90; float loss; int n; };   // ip / port in network order; loss 0..1
+int np_links(NpLink *out, int cap);
+
 // for the tests: the per-frame step on a PadSync holder, and the RTT the hooks measured so far
 void np_tick(void **holder);
 bool np_target(int *frames, double *p50, double *p90, int *peers);

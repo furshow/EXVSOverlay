@@ -15,6 +15,7 @@
 #include "netv6.h"
 void ov_set_vsync_off(bool on);   // overlay.cpp
 #include "netping.h"
+#include "netreport.h"
 #include "framepacer.h"
 #include "framedata.h"
 
@@ -71,6 +72,10 @@ struct Config {
     bool time_sync = false;        // with frame_pacer + delay from ping: slow down a little while rivals' inputs run short
     bool net_early_send = false;   // send the newest battle input right after the game writes it (applied at game start)
     bool vsync_off = false;        // Present with sync interval 0 (live; only with the loader's 60 fps limiter on)
+    bool show_net = true;          // connection bar in online battles: ping and path to each rival
+    float net_x = -1, net_y = -1;  // its position (fraction of the screen), -1 = net_corner
+    int net_corner = 0;
+    char net_relays[256] = "64.177.91.128,64.176.19.94";   // relay addresses: a rival seen there is "relay"
 };
 static Config cfg;
 static char ini_path[MAX_PATH];
@@ -113,6 +118,10 @@ static void save_config(void) {
     ini_set("fps_y", "%.4f", cfg.fps_y);
     ini_set("show_fps", "%.0f", cfg.show_fps);
     ini_set("fps_corner", "%.0f", cfg.fps_corner);
+    ini_set("show_net", "%.0f", cfg.show_net);
+    ini_set("net_x", "%.4f", cfg.net_x);
+    ini_set("net_y", "%.4f", cfg.net_y);
+    ini_set("net_corner", "%.0f", cfg.net_corner);
     ini_set("ui_scale", "%.2f", cfg.ui_scale);
     ini_set("opacity", "%.2f", cfg.opacity);
     ini_set("upscaler", "%.0f", cfg.up_mode);
@@ -186,6 +195,12 @@ void menu_load_config(void) {
     if (cfg.fps_x < 0 || cfg.fps_x > 1 || cfg.fps_y < 0 || cfg.fps_y > 1) cfg.fps_x = cfg.fps_y = -1;
     ini_get_bool("show_fps", &cfg.show_fps);
     ini_get_int("fps_corner", &cfg.fps_corner);
+    ini_get_bool("show_net", &cfg.show_net);
+    ini_get_float("net_x", &cfg.net_x); ini_get_float("net_y", &cfg.net_y);
+    if (cfg.net_x < 0 || cfg.net_x > 1 || cfg.net_y < 0 || cfg.net_y > 1) cfg.net_x = cfg.net_y = -1;
+    ini_get_int("net_corner", &cfg.net_corner);
+    if (cfg.net_corner < 0 || cfg.net_corner > 3) cfg.net_corner = 0;
+    GetPrivateProfileStringA("Overlay", "net_relays", cfg.net_relays, cfg.net_relays, sizeof(cfg.net_relays), ini_path);
     ini_get_float("ui_scale", &cfg.ui_scale);
     ini_get_float("opacity", &cfg.opacity);
     ini_get_int("upscaler", &cfg.up_mode);
@@ -261,7 +276,8 @@ static bool card_capture_armed;
 static DWORD card_pad_resume;   // tick count until which the menu ignores the controller
 
 bool menu_is_open(void) { return menu_open; }
-bool menu_should_draw(void) { return menu_open || cfg.show_fps || cfg.show_pad || ((cfg.fd_meter || cfg.fd_bones || cfg.fd_hurt || cfg.fd_hit) && fd_active()); }
+static bool net_bar_active(void);
+bool menu_should_draw(void) { return menu_open || cfg.show_fps || cfg.show_pad || (cfg.show_net && net_bar_active()) || ((cfg.fd_meter || cfg.fd_bones || cfg.fd_hurt || cfg.fd_hit) && fd_active()); }
 bool menu_blocks_input(void) { return menu_open && cfg.block_input; }
 void menu_set_gpu_name(const char *n) { strncpy(gpu_name, n, sizeof(gpu_name) - 1); }
 
@@ -627,6 +643,7 @@ static Movable mv_fps = { &cfg.fps_x, &cfg.fps_y, &cfg.fps_corner, false };
 static Movable mv_pad = { &cfg.pad_x, &cfg.pad_y, &cfg.pad_corner, false };
 static int fdm_corner = 4;   // 4 = bottom centre (only used when not dragged)
 static Movable mv_meter = { &cfg.fdm_x, &cfg.fdm_y, &fdm_corner, false };
+static Movable mv_net = { &cfg.net_x, &cfg.net_y, &cfg.net_corner, false };
 
 static void movable_place(Movable &m, float margin, UINT w, UINT h) {
     if (m.dragging) return;   // ImGui is moving it this frame
@@ -788,6 +805,103 @@ static void draw_fps_counter(UINT w, UINT h) {
         ImGui::SameLine();
         ImGui::TextDisabled("%.1f ms", avg);
         movable_update(mv_fps, w, h);
+    }
+    ImGui::End();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Connection bar (online battles): one row per rival PC, bars from the ping (p90 of the last 5 s, the game's own
+// pings, so it includes the game's read wait), its spread and lost pings, plus the path: direct, relay or IPv6.
+// ---------------------------------------------------------------------------------------------
+static NpLink net_links[8];
+static int net_links_n;
+static DWORD net_links_at;
+
+// is this rival address one of the relays (net_relays in EXVSOverlay.ini, comma separated IPv4)?
+static bool net_is_relay(uint32_t ip) {
+    for (const char *q = cfg.net_relays; *q;) {
+        unsigned a, b, c, d;
+        if (sscanf(q, " %u.%u.%u.%u", &a, &b, &c, &d) == 4 && a < 256 && b < 256 && c < 256 && d < 256 &&
+            ip == (a | (b << 8) | (c << 16) | (d << 24))) return true;
+        const char *comma = strchr(q, ',');
+        if (!comma) break;
+        q = comma + 1;
+    }
+    return false;
+}
+
+// the rivals of the battle now (read 4 times a second, in a fixed order so a row stays the same player)
+static bool net_bar_active(void) {
+    DWORD now = GetTickCount();
+    if (now - net_links_at >= 250 || !net_links_at) {
+        net_links_at = now ? now : 1;
+        net_links_n = np_links(net_links, 8);
+        for (int i = 1; i < net_links_n; i++)
+            for (int j = i; j > 0; j--) {
+                NpLink &x = net_links[j - 1], &y = net_links[j];
+                if (x.ip < y.ip || (x.ip == y.ip && x.port <= y.port)) break;
+                NpLink t = x; x = y; y = t;
+            }
+        uint32_t ips[8]; uint16_t ports[8];
+        for (int i = 0; i < net_links_n; i++) { ips[i] = net_links[i].ip; ports[i] = net_links[i].port; }
+        nn_lookup(ips, ports, net_links_n);   // their names, from the card server (in the background)
+    }
+    return net_links_n > 0;
+}
+
+// 4 = great .. 1 = bad: the ping, one bar less for a spiky ping or lost pings
+static int net_bars(const NpLink &l) {
+    int b = l.p90 <= 60 ? 4 : l.p90 <= 100 ? 3 : l.p90 <= 150 ? 2 : 1;
+    if (l.p90 - l.p50 > 30 || l.loss > 0.05f) b--;
+    return b < 1 ? 1 : b;
+}
+
+static void draw_net_bar(UINT w, UINT h) {
+    const bool live = net_bar_active();
+    if (!live && !menu_open) return;
+    movable_place(mv_net, 12.0f * (float)h / 1080.0f, w, h);
+    ImGui::SetNextWindowBgAlpha(0.55f);
+    if (ImGui::Begin("##netbar", NULL, movable_flags(ImGuiWindowFlags_AlwaysAutoResize))) {
+        if (!live) ImGui::TextDisabled("Connection bar (shows in online battles)");
+        const float bh = ImGui::GetTextLineHeight(), bw = bh * 0.22f, gap = bh * 0.12f;
+        // the bars start in one column after the longest name
+        float name_w = ImGui::CalcTextSize("Player 8").x;
+        for (int i = 0; i < net_links_n && live; i++) {
+            char who[48];
+            if (nn_name(net_links[i].ip, net_links[i].port, who, sizeof(who))) name_w = fmaxf(name_w, ImGui::CalcTextSize(who).x);
+        }
+        name_w += ImGui::GetStyle().WindowPadding.x + ImGui::GetStyle().ItemSpacing.x;
+        for (int i = 0; i < net_links_n && live; i++) {
+            const NpLink &l = net_links[i];
+            const int bars = net_bars(l);
+            const ImU32 on = bars >= 4 ? IM_COL32(64, 210, 96, 255) : bars == 3 ? IM_COL32(170, 220, 64, 255)
+                           : bars == 2 ? IM_COL32(240, 190, 48, 255) : IM_COL32(236, 64, 64, 255);
+            char who[48];
+            if (!nn_name(l.ip, l.port, who, sizeof(who)) || !who[0]) snprintf(who, sizeof(who), "Player %d", i + 1);
+            ImGui::TextUnformatted(who);
+            ImGui::SameLine(name_w);
+            ImVec2 p = ImGui::GetCursorScreenPos();
+            ImDrawList *dl = ImGui::GetWindowDrawList();
+            for (int k = 0; k < 4; k++) {
+                const float hk = bh * (0.35f + 0.65f * (k + 1) / 4.0f);
+                const float x = p.x + k * (bw + gap);
+                dl->AddRectFilled(ImVec2(x, p.y + bh - hk), ImVec2(x + bw, p.y + bh), k < bars ? on : IM_COL32(90, 96, 110, 160), 1.0f);
+            }
+            ImGui::Dummy(ImVec2(4 * (bw + gap), bh));
+            ImGui::SameLine();
+            ImGui::Text("%4.0f ms", l.p50);
+            ImGui::SameLine();
+            const int v6 = nv6_path(l.ip, l.port);
+            if (v6 == 2) ImGui::TextColored(ImVec4(0.45f, 0.68f, 1.0f, 1), "IPv6");
+            else if (net_is_relay(l.ip)) ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.3f, 1), "relay");
+            else ImGui::TextColored(ImVec4(0.6f, 0.85f, 0.6f, 1), "direct");
+            if (l.p90 - l.p50 > 30 || l.loss > 0.05f) {
+                ImGui::SameLine();
+                if (l.loss > 0.05f) ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.35f, 1), "%.0f%% lost", l.loss * 100);
+                else ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1), "unstable");
+            }
+        }
+        movable_update(mv_net, w, h);
     }
     ImGui::End();
 }
@@ -1562,6 +1676,11 @@ static void tab_about(void) {
     hint("Your delay keeps the RIVALS from freezing (your inputs leave that many frames ahead), so if you play at 2 and the "
          "rival at 5, the rival keeps waiting for you. With this on, each PC tells the others the delay its ping asks for, "
          "inside the game's own pings, and all use the highest. Rivals without this overlay just don't take part.");
+    if (ImGui::Checkbox("Connection bar in online battles", &cfg.show_net)) save_config();
+    movable_combo("Position##net", mv_net);
+    hint("One row per rival PC: 4 bars = great, 1 = bad (the ping, one bar less when it is spiky or pings get lost), the "
+         "ping in ms (the game's own pings, so it includes up to a frame of the game's wait) and how the link goes: direct, "
+         "relay (through the server's relay) or IPv6. Needs \"Delay from ping\" on. Rows are players, not seats.");
     if (ImGui::Checkbox("IPv6 with rivals that have it (next game start)", &cfg.net_ipv6)) save_config();
     hint("When you and a rival both have a public IPv6 and this overlay, the battle goes straight between your PCs over "
          "IPv6: no NAT, no relay. Only while it answers and isn't slower than the usual path; else IPv4 as always. "
@@ -1624,6 +1743,7 @@ void menu_draw(UINT w, UINT h) {
 
     if (cfg.show_pad) draw_pad_overlay(w, h);
     if (cfg.show_fps) draw_fps_counter(w, h);   // also while the menu is open, so it can be dragged
+    if (cfg.show_net) draw_net_bar(w, h);       // online battles; a placeholder while the menu is open (to drag it)
     if (fd_active()) {
         if (cfg.fd_hurt) draw_hurtboxes(w, h);
         if (cfg.fd_hit) {

@@ -18,7 +18,7 @@ void ov_log(const char *fmt, ...) { va_list ap; va_start(ap, fmt); printf("  log
 static int bad;
 static void check(bool ok, const char *what) { printf("%s %s\n", ok ? "PASS" : "FAIL", what); if (!ok) bad++; }
 
-struct Node { Node *next; uint8_t pad[0x10]; uint32_t sent; uint32_t pad2; void *rival; };   // sent at +0x18
+struct Node { Node *next; Node *prev; uint8_t pad[8]; uint32_t sent; uint32_t pad2; void *rival; };   // sent at +0x18
 static uint8_t *target(uint8_t *site) { return site + 5 + *(int32_t *)(site + 1); }
 
 // call a stub with rbx = val (and 0x28 bytes of shadow space, 16-byte aligned call)
@@ -38,7 +38,7 @@ struct Battle { uint8_t b[0x520]; };
 static uint8_t g_pad[0x30];
 static void *g_holder_val = g_pad;   // *holder = pad
 static Battle g_battle;
-static uint8_t g_session[0x10];
+alignas(8) static uint8_t g_session[0x10];
 static void *g_net_stub;
 
 static DWORD WINAPI other_thread(LPVOID) { ((void (*)(void *, void *))g_net_stub)(&g_holder_val, g_session); return 0; }
@@ -60,7 +60,7 @@ int main(int argc, char **argv) {
           "after-local call -> our stub (rcx = rbx) -> the game's next function");
 
     // the network stub with the real send loop: a pad with no records, a session with no rival -> returns, remembered
-    g_head.next = &g_head;
+    g_head.next = g_head.prev = &g_head;
     *(Node **)(g_pad + 0x20) = &g_head;   // pad: own records list (empty)
     *(uint64_t *)(g_pad + 0x28) = 2;      // two PCs: online
     *(Node **)(g_session + 8) = &g_head;  // session: rival list (empty)
@@ -71,7 +71,7 @@ int main(int argc, char **argv) {
     }
 
     // after-local: rival node in the session, send loop replaced by a fake, the game's next function by a dummy
-    g_rival.next = &g_head; g_head.next = &g_rival; g_rival.sent = 10;
+    g_rival.next = g_rival.prev = &g_head; g_head.next = g_head.prev = &g_rival; g_rival.sent = 10;
     es_set_send_for_test(fake_send);
     *(void **)(as + 56) = (void *)dummy_next;
     *(void **)(g_battle.b + 0x510) = &g_holder_val;
@@ -101,6 +101,47 @@ int main(int argc, char **argv) {
     }
     call_with_rbx(as, &g_battle);   // same battle and session, recent, but another thread
     check(fake_sends == 1, "network update seen on another thread: not sent");
+    printf("  status: %s\n", es_status());
+
+    // back on this thread (the net stub's original is the dummy now)
+    typedef void (*NetFn)(void *, void *);
+    ((NetFn)ns)(&g_holder_val, g_session);
+    call_with_rbx(as, &g_battle);
+    check(fake_sends == 2 && g_rival.sent == 12, "network update again on this thread: sent early");
+    call_with_rbx(as, &g_battle);
+    check(fake_sends == 2, "no network update since the last local step (an old session): not sent");
+
+    // the session's list rebuilt under us: a node in freed memory, then one whose prev doesn't agree
+    Node *gone = (Node *)VirtualAlloc(NULL, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    gone->next = &g_head; gone->prev = &g_head;
+    g_head.next = g_head.prev = gone;
+    VirtualFree(gone, 0, MEM_RELEASE);
+    ((NetFn)ns)(&g_holder_val, g_session);
+    call_with_rbx(as, &g_battle);
+    check(fake_sends == 2 && dummy_calls >= 6, "rival list in freed memory: not sent, no crash, the game's function still runs");
+    g_head.next = g_head.prev = &g_rival;
+    ((NetFn)ns)(&g_holder_val, g_session);
+    call_with_rbx(as, &g_battle);
+    check(fake_sends == 2, "same battle after a bad list: stays off");
+
+    static Node h2, r2;
+    alignas(8) static uint8_t s2[0x10];
+    h2.next = h2.prev = &r2; r2.next = r2.prev = &h2; r2.sent = 5;
+    *(Node **)(s2 + 8) = &h2;
+    static uint8_t pad3[0x30]; memcpy(pad3, g_pad, sizeof(pad3));
+    static void *holder3 = pad3;
+    ((NetFn)ns)(&holder3, s2);
+    *(void **)(g_battle.b + 0x510) = &holder3;
+    call_with_rbx(as, &g_battle);
+    check(fake_sends == 3, "next battle: sent early again");
+
+    r2.next = (Node *)((uint8_t *)&g_head + 4);   // misaligned next
+    static uint8_t pad4[0x30]; memcpy(pad4, g_pad, sizeof(pad4));
+    static void *holder4 = pad4;
+    ((NetFn)ns)(&holder4, s2);
+    *(void **)(g_battle.b + 0x510) = &holder4;
+    call_with_rbx(as, &g_battle);
+    check(fake_sends == 3, "a broken next pointer: not sent");
     printf("  status: %s\n", es_status());
     printf("%s\n", bad ? "FAILED" : "ALL PASS");
     return bad;

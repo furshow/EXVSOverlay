@@ -40,7 +40,7 @@ static int run(uint16_t me, uint16_t other, bool child) {
     sockaddr_in to{}; to.sin_family = AF_INET; to.sin_port = htons(other); to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     const DWORD t0 = GetTickCount();
     uint32_t seq = 0, got = 0, got_late = 0, wrong = 0, last = 0; bool order = true;
-    int up_at = -1, down_at = -1; bool ignoring = false; uint32_t per[10] = {}, sent_per[10] = {};
+    int up_at = -1, down_at = -1, path_up = -1, path_before = nv6_path(to.sin_addr.s_addr, to.sin_port); bool ignoring = false; uint32_t per[10] = {}, sent_per[10] = {};
     NetV6Stats at6{};
     while (GetTickCount() - t0 < 10000) {
         const DWORD t = GetTickCount() - t0;
@@ -58,7 +58,7 @@ static int run(uint16_t me, uint16_t other, bool child) {
             if (t >= 9000) got_late++;
         }
         NetV6Stats st = nv6_stats();
-        if (up_at < 0 && st.peers_up) { up_at = (int)t; at6 = st; }
+        if (up_at < 0 && st.peers_up) { up_at = (int)t; at6 = st; path_up = nv6_path(to.sin_addr.s_addr, to.sin_port); }
         if (up_at >= 0 && down_at < 0 && !st.peers_up) down_at = (int)t;
         if (child && t >= 6000 && !ignoring) { ignoring = true; nv6_test_ignore_v6(true); printf("  B: from now on B drops what comes over IPv6\n"); }
         Sleep(child ? 17 : 15);   // like two PCs: frames not in step
@@ -69,6 +69,9 @@ static int run(uint16_t me, uint16_t other, bool child) {
            g_who, up_at, down_at, got, got_late, wrong, order, st.sent6, st.recv6, st.injected);
     printf("  %c status: %s\n", g_who, nv6_status());
     check(st.peers_overlay == 1, "the rival is known to have the overlay (marked pings)");
+    check(path_before == 0 && path_up == 2, "connection bar: no overlay seen before it spoke, then path IPv6");
+    if (!child) check(nv6_path(to.sin_addr.s_addr, to.sin_port) == 1, "connection bar: path back to IPv4, rival with the overlay");
+    check(nv6_path(to.sin_addr.s_addr, (uint16_t)(to.sin_port + 1)) == 0, "connection bar: an address it never saw is plain IPv4");
     check(up_at > 0 && up_at < 3000, "over IPv6 within 3 s");
     check(wrong == 0, "every datagram arrived exactly as sent, from the rival's IPv4 address");
     check(got > 450, "the rival's datagrams kept coming");

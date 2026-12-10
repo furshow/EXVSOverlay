@@ -12,6 +12,10 @@ struct NetV6Config {
 bool nv6_apply(uint8_t *iat_base, const NetV6Config &c);
 const char *nv6_status(void);
 
+// connection bar: how the game's datagrams to this IPv4 rival go. 0 = no overlay seen there (plain IPv4),
+// 1 = the rival has this overlay, IPv4 path, 2 = over IPv6 now
+int nv6_path(uint32_t ip, uint16_t port);   // network order
+
 // for the tests
 struct NetV6Stats { int peers_overlay, peers_up; long sent6, recv6, injected; };
 NetV6Stats nv6_stats(void);
