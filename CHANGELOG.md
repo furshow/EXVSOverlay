@@ -51,6 +51,20 @@ section of the released version as the release notes.
   freeze right after, or the ping asks for more; not again for 30 s, and not after leaving twice in a battle.
   `net_delay_fixed=1` still means 2. Idea from ServerOmega's exvs2-client ("UltraLowDelayRttMs"); own code.
 
+## [1.5.0] - 2026-12-10
+### Online
+- **The delay now works in LAN / In Store battles** (EasyTier, Radmin). In those battles the game locks its own delay
+  raise, and the overlay stopped there too: the delay stayed at 4 all battle (many frozen frames over EasyTier),
+  `net_delay_fixed` was ignored and the ping wasn't measured (`delay 4..4`, `timed 0` in the log). Now the delay
+  from ping and the fixed delay work there like in online battles. Matchmaking battles weren't affected
+- **Connection bar** (on by default, `show_net=0` to hide it; movable like the FPS counter): one row per rival PC in an
+  online battle with 4 bars, the ping in ms, the path (direct, relay or IPv6) and the rival's name from the card
+  server (else Player N)
+### Fixes
+- **Early input send**: a game could crash at the start of a battle (`XINPUT9_1_0.dll+0x4333b`) when the game rebuilt
+  its session in between. It now checks the session and its rival list first and turns early send off for that
+  battle when they don't look right (early send is still off by default)
+
 ## [1.4.0] - 2026-12-09
 ### Live (experimental, public testing)
 - **Watch a live battle** from the EXVS Launcher's Live page (launcher 1.9.0): the Live Monitor of this PC plays a
