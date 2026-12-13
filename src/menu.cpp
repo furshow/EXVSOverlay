@@ -17,6 +17,7 @@ void ov_set_vsync_off(bool on);   // overlay.cpp
 #include "netping.h"
 #include "netreport.h"
 #include "framepacer.h"
+#include "lowlat.h"
 #include "framedata.h"
 
 static const int ARCADE_COUNT = 2;   // Card, Coin
@@ -72,6 +73,7 @@ struct Config {
     bool time_sync = false;        // with frame_pacer + delay from ping: slow down a little while rivals' inputs run short
     bool net_early_send = false;   // send the newest battle input right after the game writes it (applied at game start)
     bool vsync_off = false;        // Present with sync interval 0 (live; only with the loader's 60 fps limiter on)
+    bool low_latency = true;       // swap chain frame latency 1 while vsync is off (applied at game start)
     bool show_net = true;          // connection bar in online battles: ping and path to each rival
     float net_x = -1, net_y = -1;  // its position (fraction of the screen), -1 = net_corner
     int net_corner = 0;
@@ -136,6 +138,7 @@ static void save_config(void) {
     ini_set("net_delay_fixed", "%.0f", cfg.net_delay_fixed);
     ini_set("net_early_send", "%.0f", cfg.net_early_send);
     ini_set("vsync_off", "%.0f", cfg.vsync_off);
+    ini_set("low_latency", "%.0f", cfg.low_latency);
     ini_set("frame_pacer", "%.0f", cfg.frame_pacer);
     ini_set("time_sync", "%.0f", cfg.time_sync);
     ini_set("frame_meter", "%.0f", cfg.fd_meter);
@@ -215,6 +218,7 @@ void menu_load_config(void) {
     ini_get_int("net_delay_fixed", &cfg.net_delay_fixed);
     ini_get_bool("net_early_send", &cfg.net_early_send);
     ini_get_bool("vsync_off", &cfg.vsync_off);
+    ini_get_bool("low_latency", &cfg.low_latency);
     ini_get_bool("frame_pacer", &cfg.frame_pacer);
     ini_get_bool("time_sync", &cfg.time_sync);
     ini_get_bool("frame_meter", &cfg.fd_meter);
@@ -1718,6 +1722,11 @@ static void tab_about(void) {
     hint("Each frame shows as soon as it is ready instead of waiting for the next screen refresh: less input lag, but the "
          "picture can tear. The game stays at 60 fps through the loader's limiter (config.ini FramerateLimit=True); "
          "with that limiter off this does nothing, because vsync is then what holds the game at 60.");
+    if (ImGui::Checkbox("Low latency present (next game start)", &cfg.low_latency)) save_config();
+    hint("With Vsync off: the game may keep up to 3 finished frames waiting to be shown; this keeps it to 1, so the frame "
+         "that reads your input reaches the screen sooner when the PC or GPU falls a little behind. Works on the vkd3d-proton "
+         "setup these game folders use. Only while Vsync off was on when the game started.");
+    ImGui::TextDisabled("Now:"); ImGui::SameLine(); ImGui::TextWrapped("%s", ll_status());
     section("Replays");
     if (ImGui::Checkbox("Send match replays to the card server", &cfg.upload_replays)) save_config();
     hint("Replays saved on this PC (Class Match G, your own Live Monitor) go to the card server of config.ini, so its Battle History "

@@ -15,6 +15,10 @@ int main(int argc, char **argv) {
     bool up = getenv("TEST_UPSCALE") != NULL;   // FSR: game 1280x720 then 960x540, window 1920x1080
     if (!getenv("TEST_NOMENU")) SetEnvironmentVariableA("EXVSOVERLAY_TEST", "1");
     if (up) SetEnvironmentVariableA("EXVSOVERLAY_TEST_UPSCALE", "1");
+    if (const char *se = getenv("TEST_SETENV")) {   // NAME=VALUE set inside this process only (like the overlay does)
+        char buf[256]; snprintf(buf, sizeof(buf), "%s", se); char *eq = strchr(buf, '=');
+        if (eq) { *eq = 0; SetEnvironmentVariableA(buf, eq + 1); printf("in-process env %s=%s\n", buf, eq + 1); }
+    }
     char dll[MAX_PATH]; GetModuleFileNameA(NULL, dll, MAX_PATH); strcpy(strrchr(dll, '\\') + 1, "xinput9_1_0.dll");
     HMODULE ov = LoadLibraryA(dll);
     if (!ov) { printf("FAIL LoadLibrary %s (%lu)\n", dll, GetLastError()); return 1; }

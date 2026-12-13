@@ -26,6 +26,7 @@
 #include "nettrace.h"
 #include "netredund.h"
 #include "framepacer.h"
+#include "lowlat.h"
 #include "netping.h"
 #include "netreport.h"
 #include "netv6.h"
@@ -447,14 +448,24 @@ static UINT present_sync(IDXGISwapChain *sc, UINT sync, UINT *flags) {
     return 0;
 }
 static HRESULT STDMETHODCALLTYPE hk_present(IDXGISwapChain *sc, UINT sync, UINT flags) {
-    if (!(flags & DXGI_PRESENT_TEST)) { up_frame(sc); render_overlay(sc); }
+    if (flags & DXGI_PRESENT_TEST) return oPresent(sc, sync, flags);
+    up_frame(sc); render_overlay(sc);
     sync = present_sync(sc, sync, &flags);
-    return oPresent(sc, sync, flags);
+    ll_before_present(sc);
+    const LONGLONG t0 = ll_now();
+    const HRESULT r = oPresent(sc, sync, flags);
+    ll_after_present(sc, t0, ll_now());   // low latency present: wait on the latency object, stats
+    return r;
 }
 static HRESULT STDMETHODCALLTYPE hk_present1(IDXGISwapChain1 *sc, UINT sync, UINT flags, const DXGI_PRESENT_PARAMETERS *p) {
-    if (!(flags & DXGI_PRESENT_TEST)) { up_frame(sc); render_overlay(sc); }
+    if (flags & DXGI_PRESENT_TEST) return oPresent1(sc, sync, flags, p);
+    up_frame(sc); render_overlay(sc);
     sync = present_sync(sc, sync, &flags);
-    return oPresent1(sc, sync, flags, p);
+    ll_before_present(sc);
+    const LONGLONG t0 = ll_now();
+    const HRESULT r = oPresent1(sc, sync, flags, p);
+    ll_after_present(sc, t0, ll_now());
+    return r;
 }
 static HRESULT STDMETHODCALLTYPE hk_resize_buffers(IDXGISwapChain *sc, UINT n, UINT w, UINT h, DXGI_FORMAT f, UINT fl) {
     if (g_imgui_ready) release_targets();    // must drop backbuffer refs or ResizeBuffers fails
@@ -464,6 +475,7 @@ static HRESULT STDMETHODCALLTYPE hk_resize_buffers(IDXGISwapChain *sc, UINT n, U
         return r;
     }
     r = oResizeBuffers(sc, n, w, h, f, fl);
+    ll_swapchain_reset();
     ov_log("ResizeBuffers(%u, %ux%u, fmt %d) -> 0x%08lx", n, w, h, (int)f, (unsigned long)r);
     return r;                                // targets are recreated lazily on the next Present
 }
@@ -739,6 +751,8 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
             netredund_init(nr);
         }
         ov_set_vsync_off(GetPrivateProfileIntA("Overlay", "vsync_off", 0, ini) != 0);   // Present sync 0 (menu disabled too)
+        ll_early_init(GetPrivateProfileIntA("Overlay", "low_latency", 1, ini) != 0,   // swap chain latency 1, before it is created
+                      GetPrivateProfileIntA("Overlay", "vsync_off", 0, ini) != 0);
         if (GetPrivateProfileIntA("Overlay", "net_trace", 0, ini)) nettrace_init();   // read-only traffic trace
         live_patch_init(GetPrivateProfileIntA("Overlay", "live_broadcast", 0, ini) != 0);   // spectating (menu disabled too)
 

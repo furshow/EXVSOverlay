@@ -4,6 +4,14 @@ All notable changes to EXVS Overlay. The release workflow (.github/workflows/bui
 section of the released version as the release notes.
 
 ## [Unreleased]
+### Display
+- **Low latency present (on by default; only with Vsync off at game start; About tab or `low_latency=0`).** The game
+  lets up to 3 finished frames wait to be shown; now it is 1, so the frame that read your input reaches the screen
+  sooner whenever the PC or GPU falls a little behind. On the vkd3d-proton setup of these game folders it sets
+  `VKD3D_SWAPCHAIN_LATENCY_FRAMES=1` before the game creates its swap chain (a value you set yourself is kept); on a
+  swap chain with a frame latency object it uses `SetMaximumFrameLatency(1)` and waits on that object after each
+  present (at most 17 ms; 3 timeouts in a row turn it off). The log says every 60 s how long Present takes.
+  Idea from ServerOmega's exvs2-client ("LowLatencyPresent"); own code.
 
 ## [1.4.0] - 2026-12-09
 ### Live (experimental, public testing)
