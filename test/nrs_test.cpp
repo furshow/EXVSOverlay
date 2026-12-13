@@ -81,6 +81,14 @@ int main(int argc, char **argv) {
     check(chk(&holder) == true && g_runs == 0, "SlavePre not run for 150 ms: no wait");
     static uint8_t pad2[0xC8]; memcpy(pad2, pad, sizeof(pad)); void *h2 = pad2; pre(task); g_runs = 0; g_arrive_after = 2;
     check(chk(&h2) == false && g_runs == 2, "new battle: works the same");
+    g_arrive_after = 1 << 30;   // the rival is gone: 6 timeouts in a row, then no more waiting
+    for (int i = 0; i < 6; i++) { pre(task); g_runs = 0; chk(&h2); }
+    pre(task); g_runs = 0; QueryPerformanceCounter(&t0); r = chk(&h2); w = msnow(t0);
+    check(r == true && g_runs == 0 && w < 0.5, "6 timeouts in a row: the next missing frame doesn't wait (rival gone / loading)");
+    g_arrive_after = 0; pre(task); g_runs = 0;
+    check(chk(&h2) == false, "a frame with all its inputs");
+    g_arrive_after = 1 << 30; pre(task); g_runs = 0; QueryPerformanceCounter(&t0); r = chk(&h2); w = msnow(t0);
+    check(r == true && w >= 3.9 && g_runs >= 10, "after it, a missing input is waited for again");
     printf("status: %s\n", nrs_status());
     printf("%s\n", bad ? "FAILED" : "ALL PASS");
     return bad;

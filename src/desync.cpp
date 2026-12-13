@@ -71,7 +71,7 @@ LARGE_INTEGER g_freq;
 char g_status[200] = "off";
 Fr g_ring[kRing];
 Peer g_peers[kPeers];
-void *g_pad; uint32_t g_frames, g_last_sent_frame; LONGLONG g_last_send, g_t0, g_last_report;
+void *g_pad; uint32_t g_frames, g_last_sent_frame, g_prev_frame; LONGLONG g_last_send, g_t0, g_last_report;
 FILE *g_csv;
 // units: last clock per address (live = it moved)
 struct Clk { uintptr_t a; uint32_t c; };
@@ -195,6 +195,8 @@ void new_battle(void *pad) {   // under g_cs
         snprintf(dir, sizeof(dir), "%sDesyncLogs", ov_dir());
         CreateDirectoryA(dir, NULL);
         snprintf(path, sizeof(path), "%s\\battle-%04u%02u%02u-%02u%02u%02u.csv", dir, t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+        for (int k = 2; GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES && k < 10; k++)   // two battles in one second
+            snprintf(path, sizeof(path), "%s\\battle-%04u%02u%02u-%02u%02u%02u-%d.csv", dir, t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, k);
         if ((g_csv = fopen(path, "w"))) {
             setvbuf(g_csv, NULL, _IOFBF, 1 << 18);
             fprintf(g_csv, "frame,hash,units,unit,pos_x,pos_y,pos_z,hp,action,serial,move,hit,matrix,state,speed,action_h\n");
@@ -318,7 +320,9 @@ void dsf_frame(void *pad, uint32_t frame) {
     f.hash = h;
 
     EnterCriticalSection(&g_cs);
-    if (pad != g_pad) new_battle(pad);
+    // a new battle: another PadSync, or the same one used again (seen in game: the frames start over from 1)
+    if (pad != g_pad || (g_frames && frame + 120 < g_prev_frame)) new_battle(pad);
+    g_prev_frame = frame;
     memcpy(g_clk, next, nn * sizeof(Clk)); g_nclk = nn;
     g_frames++;
     g_ring[frame % kRing] = f;

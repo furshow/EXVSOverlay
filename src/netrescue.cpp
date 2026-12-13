@@ -46,7 +46,9 @@ volatile LONGLONG g_task_t;       // when it last ran
 volatile DWORD g_task_tid;
 void *g_pad;                      // battle seen last (PadSync)
 // stats: per 30 s window and per battle
-struct Stats { LONG checks, missing, rescued, timed_out, runs; double wait_sum, wait_max; } g_win, g_bat;
+struct Stats { LONG checks, missing, rescued, timed_out, runs, skipped; double wait_sum, wait_max; } g_win, g_bat;
+int g_streak;   // rescues in a row that timed out; at kGiveUp no more waiting until a frame has all its inputs
+constexpr int kGiveUp = 6;
 LONGLONG g_win_t0;
 LONG g_total_rescued, g_total_timed_out;
 LONGLONG g_to_t[8]; LONG g_to_n;   // QPC times of the last timeouts (nrs_timeouts_since)
@@ -75,9 +77,9 @@ uint8_t *alloc_exec_near(uint8_t *near_) {
 void report(const Stats &s, const char *why) {
     if (!s.checks) return;
     ov_log("net rescue %s: %ld frames checked, %ld missing an input, %ld rescued, %ld froze anyway (waited %d ms), "
-           "receive runs %ld, wait mean %.2f / max %.2f ms",
+           "receive runs %ld, wait mean %.2f / max %.2f ms; %ld more not waited for (%d timed out in a row: rival gone / loading)",
            why, s.checks, s.missing, s.rescued, s.timed_out, g_ms, s.runs,
-           s.missing ? s.wait_sum / s.missing : 0.0, s.wait_max);
+           s.missing ? s.wait_sum / s.missing : 0.0, s.wait_max, s.skipped, kGiveUp);
 }
 
 void add(Stats &s, bool missing, bool rescued, int runs, double w) {
@@ -103,11 +105,16 @@ bool rescue(void **holder) {
     const LONGLONG now = qpc();
     if (pad != g_pad) {   // a new battle
         if (g_pad) { report(g_bat, "battle"); report(g_win, "end of the last battle (its last part)"); }
-        g_pad = pad; g_bat = Stats{}; g_win = Stats{}; g_win_t0 = now;
+        g_pad = pad; g_bat = Stats{}; g_win = Stats{}; g_win_t0 = now; g_streak = 0;
     }
     if (*(uint64_t *)(pad + 0x28) <= 1) return missing;   // offline
     if (now - g_win_t0 >= g_freq.QuadPart * 30) { report(g_win, "last 30 s"); g_win = Stats{}; g_win_t0 = now; }
     void *task = g_task;
+    if (!missing) g_streak = 0;
+    if (missing && g_streak >= kGiveUp) {   // the rival is gone / loading / a long outage: waiting would only add 4 ms
+        g_win.checks++; g_bat.checks++; g_win.skipped++; g_bat.skipped++;
+        return missing;
+    }
     if (!missing || !task || now - g_task_t > g_freq.QuadPart / 10) { add(g_win, missing, false, 0, 0); add(g_bat, missing, false, 0, 0); return missing; }
     static DWORD logged_tid;
     if (logged_tid != g_task_tid) {
@@ -130,8 +137,8 @@ bool rescue(void **holder) {
     }
     const double w = ms(t - now);
     add(g_win, true, !still, runs, w); add(g_bat, true, !still, runs, w);
-    if (still) { InterlockedIncrement(&g_total_timed_out); g_to_t[g_to_n++ & 7] = t; }
-    else InterlockedIncrement(&g_total_rescued);
+    if (still) { InterlockedIncrement(&g_total_timed_out); g_to_t[g_to_n++ & 7] = t; g_streak++; }
+    else { InterlockedIncrement(&g_total_rescued); g_streak = 0; }
     return still;
 }
 }  // namespace

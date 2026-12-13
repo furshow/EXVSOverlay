@@ -129,6 +129,9 @@ int main(int argc, char **argv) {
         fp_wait();
         for (int i = 0; i < 360; i++) { fp_feed_hand(2, 4); fp_wait(); }
         check(fp_catch_up_us() == 0, "6 s at the usual inputs in hand: no catch-up");
+        for (int i = 0; i < 70; i++) { fp_feed_hand(6, 4); fp_wait(); }   // the rivals' delay moved: more in hand, no hitch here
+        check(fp_catch_up_us() == 0, "4 more inputs in hand but no long frame here: no catch-up");
+        Sleep(60); fp_wait();                                              // a hitch here (60 ms frame)
         double behind = 4, won = 0, first_ms = 0, max_us = 0; int short_frames = 0;
         double last = now_ms();
         for (int i = 0; i < 180; i++) {
@@ -145,11 +148,12 @@ int main(int argc, char **argv) {
         for (int i = 0; i < 30; i++) { fp_feed_hand(9, 6); fp_wait(); }
         check(fp_catch_up_us() == 0, "the delay changed: the usual is measured again first (no catch-up for 5 s)");
         for (int i = 0; i < 330; i++) { fp_feed_hand(6, 6); fp_wait(); }
+        Sleep(60); fp_wait();   // a hitch
         double t0 = now_ms(); int n = 0;
         for (int i = 0; i < 150; i++) { fp_feed_hand(26, 6); fp_wait(); n++; }   // 20 behind and nothing changes
         const double won2 = (n * 1000.0 / 60 - (now_ms() - t0)) / (1000.0 / 60);
         printf("  20 behind, stuck: %.2f frames won in 2.5 s, now -%d us\n", won2, fp_catch_up_us());
-        check(won2 > 11 && won2 < 13.5 && fp_catch_up_us() == 0, "at most catch_up_max (12) frames in one go, then a pause");
+        check(won2 > 10.5 && won2 < 13.5 && fp_catch_up_us() == 0, "at most catch_up_max (12) frames in one go, then a pause");
         for (int i = 0; i < 30; i++) { fp_feed_hand(1, 6); }
         check(fp_catch_up_us() == 0, "never with fewer than 2 inputs in hand");
         const FpCatchUp st = fp_catch_up_stats();

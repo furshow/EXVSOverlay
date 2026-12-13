@@ -109,10 +109,12 @@ int main(int argc, char **argv) {
     check(s.mismatches >= 30, "every frame after it differs too");
     check(details >= 1 && detail_n == 2 && detail_frame == 60, "the units of frame 60 went to the rival (2: the leftover doesn't count)");
     check(g_logs_desync >= 1 && g_logs_units >= 1, "logged: DESYNC + the units of this PC");
+    dsf_frame(pad, 1);   // the same PadSync used again for the next battle: its frames start over
+    check(dsf_stats().compared == 0 && dsf_stats().first_bad == 0, "frames starting over on the same PadSync: a new battle (counts reset)");
     char pat[MAX_PATH]; snprintf(pat, sizeof(pat), "%sDesyncLogs\\battle-*.csv", g_dir);
-    WIN32_FIND_DATAA fd; HANDLE h = FindFirstFileA(pat, &fd);
-    check(h != INVALID_HANDLE_VALUE, "DesyncLogs\\battle-*.csv written");
-    if (h != INVALID_HANDLE_VALUE) FindClose(h);
+    WIN32_FIND_DATAA fd; HANDLE h = FindFirstFileA(pat, &fd); int files = 0;
+    if (h != INVALID_HANDLE_VALUE) { do files++; while (FindNextFileA(h, &fd)); FindClose(h); }
+    check(files == 2, "DesyncLogs\\battle-*.csv written, one per battle");
     printf("%s\n", bad ? "FAILED" : "ALL PASS");
     return bad;
 }

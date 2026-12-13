@@ -15,6 +15,9 @@
 //    lockstep then makes THEM wait for each of its inputs just in time, and every bit of jitter freezes their game.
 //    Behind shows as more of the rivals' inputs in hand at the start of a battle frame than this PC usually has (the
 //    usual = the low 20% of the last 10 s, so ping and delay need no formula; a delay change starts it again).
+//    Only after a hitch of THIS PC (a frame that ended past its deadline, in the last 3 s): the rivals' own delay
+//    changes also bring more of their inputs in hand, and catching up then would only make THEM wait (seen in game:
+//    a false start every 15 s, at the game's delay ramp, with no late frame here).
 //    1.5 frames above it for 0.25 s: frames get shorter (in proportion, at most catch_up_pct, 25% = 12.5 ms) until it
 //    is under 0.5 again, at most catch_up_max frames won in one go (then 5 s pause). A frame is only shortened while
 //    the inputs of the next 2 frames are already here: it never predicts and never makes this PC freeze.
@@ -61,6 +64,8 @@ volatile LONG g_catch_us;          // shortening for the next frames (us)
 volatile LONGLONG g_catch_t;       // last fp_feed_hand
 volatile LONG g_catch_stop;        // pace: this go reached catch_up_max
 double g_won_us; LONG g_episodes; double g_won_total_us;   // pace thread
+volatile LONGLONG g_hitch_t; volatile LONG g_hitch_us;     // last frame of this PC that ended past its deadline (pace)
+LONG g_no_hitch;                                           // catch-ups not started: behind, but no hitch here
 LONG g_catch_frames; double g_catch_sum_us;                // stats for the log
 // stats for the log
 LONG g_frames, g_late_frames, g_resyncs, g_slowed;
@@ -145,7 +150,8 @@ void stats_report(LONGLONG now) {
            g_slowed ? g_extra_sum_us / g_slowed : 0.0);
     if (g_nudged) ov_log("sub-frame sync: nudged %ld frames, mean %+.0f us", g_nudged, g_nudge_sum_us / g_nudged);
     if (g_catch_frames) ov_log("catch-up: %ld shorter frames (mean -%.0f us), %.1f frames won back", g_catch_frames, g_catch_sum_us / g_catch_frames, g_catch_sum_us / 16667.0);
-    g_catch_frames = 0; g_catch_sum_us = 0;
+    if (g_no_hitch) ov_log("catch-up: %ld times behind with no long frame here (the rivals' delay moved): left alone", g_no_hitch);
+    g_catch_frames = 0; g_catch_sum_us = 0; g_no_hitch = 0;
     if (g_work_n) ov_log("late frame start: input to present = the frame's work: mean %.2f / max %.2f ms (with the wait before the Present: ~16.7)",
                          g_work_sum / g_work_n, g_work_max);
     g_frames = g_late_frames = g_resyncs = g_slowed = 0; g_extra_sum_us = 0; g_stats_t0 = now;
@@ -201,8 +207,16 @@ void fp_feed_hand(int in_hand, int delay) {
             if (behind >= 1.5 && now >= h.pause_until) { if (!h.above_since) h.above_since = now; }
             else h.above_since = 0;
             if (h.above_since && now - h.above_since >= g_freq.QuadPart / 4) {
-                h.on = true; h.above_since = 0;
-                ov_log("catch-up: this PC is %.1f frames behind the rivals (%d of their inputs in hand, usually %d): shorter frames", behind, v, base);
+                h.above_since = 0;
+                const LONGLONG ht = g_hitch_t;
+                if (ht && now - ht <= g_freq.QuadPart * 3) {
+                    h.on = true;
+                    ov_log("catch-up: this PC is %.1f frames behind the rivals (%d of their inputs in hand, usually %d) after a long frame here "
+                           "(%.1f ms late, %.1f s ago): shorter frames", behind, v, base, g_hitch_us / 1000.0, (now - ht) / (double)g_freq.QuadPart);
+                } else {
+                    g_no_hitch++;
+                    h.pause_until = now + g_freq.QuadPart;   // ask again in 1 s
+                }
             }
         } else if (behind < 0.5) h.on = false;
         if (h.on && v >= 2) {   // the next 2 frames' inputs are here: a shorter frame can't freeze
@@ -284,8 +298,14 @@ static void pace(void) {
     if (!g_next) { g_next = now + period; }
     else {
         g_next += period;
-        if (now > g_next + g_period) { g_next = now; g_resyncs++; return; }   // > 1 frame late: start again, no catch-up
-        if (now > g_next) { g_late_frames++; return; }
+        if (now > g_next + g_period) {   // > 1 frame late: start again (the catch-up's own, from the inputs in hand, may follow)
+            g_hitch_us = (LONG)((now - g_next) * 1000000 / g_freq.QuadPart); g_hitch_t = now;
+            g_next = now; g_resyncs++; return;
+        }
+        if (now > g_next) {
+            if (now - g_next > g_period / 4) { g_hitch_us = (LONG)((now - g_next) * 1000000 / g_freq.QuadPart); g_hitch_t = now; }
+            g_late_frames++; return;
+        }
     }
     // most of the wait on the timer (alertable, like the loader's SleepEx), the last ~1.2 ms spinning
     const LONGLONG spin = g_freq.QuadPart * 12 / 10000;
