@@ -78,6 +78,37 @@ int main(int argc, char **argv) {
     fp_set_extra_us(-1);
     check(fp_extra_us() == 0, "override cleared");
 
+    // late frame start: fp_wait (the loader's wait, before the Present) returns at once; the wait is after the
+    // "Present"; frames still start every 16.667 ms; input (frame start) to present (fp_wait) = the work only
+    fp_set_late_start(true);
+    fp_wait(); fp_after_present();
+    {
+        const int n = 300; const double work = 4.0;
+        double t0 = now_ms(), last = t0, worst = 0, pre_max = 0, in2pre = 0;
+        for (int i = 0; i < n; i++) {
+            const double start = now_ms();
+            { double s0 = now_ms(); while (now_ms() - s0 < work) {} }   // the frame's work (pad read at its start)
+            const double a = now_ms(); fp_wait(); const double pre = now_ms() - a;   // the loader's hook
+            if (pre > pre_max) pre_max = pre;
+            in2pre += now_ms() - start;                                              // = input to present
+            fp_after_present();                                                       // overlay's hook after Present
+            const double t = now_ms(), d = t - last; last = t;
+            if (fabs(d - 1000.0 / 60) > worst) worst = fabs(d - 1000.0 / 60);
+        }
+        const double avg = (last - t0) / n;
+        printf("  late start, 300 frames with 4 ms of work: avg %.4f ms, worst %.3f, wait before Present max %.3f ms, input->present %.2f ms\n",
+               avg, worst, pre_max, in2pre / n);
+        check(fabs(avg - 1000.0 / 60) < 0.02 && worst < 1.0, "late start: still 60.000 Hz, every frame within 1 ms");
+        check(pre_max < 0.2, "late start: no wait before the Present");
+        check(in2pre / n < 4.6, "late start: input to present ~ the work (4 ms), not 16.7");
+    }
+    // a Present without the call after it (overlay hook missing): back to the wait before the Present
+    fp_wait(); { double t = now_ms(); fp_wait(); double d = now_ms() - t;
+        printf("  two loader waits without the call after the Present: second waited %.2f ms\n", d);
+        check(d > 10, "missing call after a Present: back to waiting before the Present"); }
+    check(strstr(fp_status(), "late frame start OFF") != nullptr, "status says late frame start went off");
+    { double t = now_ms(); fp_after_present(); check(now_ms() - t < 0.2, "after that, the call after the Present does nothing"); }
+
     printf("status: %s\n", fp_status());
     printf("%s\n", bad ? "FAILED" : "ALL PASS");
     return bad;

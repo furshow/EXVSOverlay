@@ -11,9 +11,16 @@
 //    step in netping.cpp: frames of every rival's inputs already here, the same check PadDelayDec 0x32F490 makes),
 //    this PC is ahead: each frame waits a little longer (smoothed, at most time_sync_max_us, 1 ms) instead of a whole
 //    frozen frame later. Never shorter than 1/60 s. Rollback can feed its own measure later (fp_set_extra_us).
+//  - Late frame start (late_frame_start=1): the loader waits BEFORE the Present (its hook: wait, then the real
+//    Present), and the game reads the pad as soon as that returns, so a frame's input reaches the Present a whole
+//    period (16.7 ms) later, whatever the frame's work. Here fp_wait (the loader's wait) returns at once and the same
+//    60.000 Hz deadline is waited for AFTER the real Present (fp_after_present, from the overlay's Present hook, which
+//    runs after the real Present whichever of the two hooks is outermost). The next frame then starts on the
+//    deadline: input to present = that frame's work (a few ms) instead of 16.7 ms. If a Present goes by without
+//    fp_after_present (the overlay's hook not in the chain), it goes back to the wait before the Present.
 // Nothing of the game's memory is written by the pacer (its state is ours); the only patch is the call in bngrw.dll,
 // found by its bytes, so other loader builds just leave it off.
-// Idea: ServerOmega's exvs2-client hook ("FramePacer" / "TimeSync"); own code.
+// Idea: ServerOmega's exvs2-client hook ("FramePacer" / "TimeSync" / "LateFrameStart"); own code.
 #include <windows.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -39,9 +46,14 @@ volatile LONG g_auto_us;          // time sync's extra wait (µs)
 double g_ema = -1;                // smoothed frames in hand
 volatile LONGLONG g_last_feed;    // last fp_feed_in_hand (no battle step for 0.25 s -> no extra wait)
 // stats for the log
-LONG g_frames, g_late, g_resyncs, g_slowed;
+LONG g_frames, g_late_frames, g_resyncs, g_slowed;
 double g_extra_sum_us;
 LONGLONG g_stats_t0;
+// late frame start
+volatile bool g_late;             // on (config, and nothing went wrong)
+bool g_late_armed;                // fp_wait returned without waiting: the wait is due after the Present
+LONGLONG g_start_t;               // when the current frame started (end of the last wait)
+double g_work_sum, g_work_max; LONG g_work_n;
 
 LONGLONG qpc(void) { LARGE_INTEGER t; QueryPerformanceCounter(&t); return t.QuadPart; }
 
@@ -112,9 +124,12 @@ bool g_limit_searched;
 void stats_report(LONGLONG now) {
     if (!g_frames) return;
     ov_log("frame pacer: last %.0f s: %ld frames, %ld late, %ld restarted; time sync slowed %ld frames (avg +%.0f us)",
-           (now - g_stats_t0) / (double)g_freq.QuadPart, g_frames, g_late, g_resyncs, g_slowed,
+           (now - g_stats_t0) / (double)g_freq.QuadPart, g_frames, g_late_frames, g_resyncs, g_slowed,
            g_slowed ? g_extra_sum_us / g_slowed : 0.0);
-    g_frames = g_late = g_resyncs = g_slowed = 0; g_extra_sum_us = 0; g_stats_t0 = now;
+    if (g_work_n) ov_log("late frame start: input to present = the frame's work: mean %.2f / max %.2f ms (with the wait before the Present: ~16.7)",
+                         g_work_sum / g_work_n, g_work_max);
+    g_frames = g_late_frames = g_resyncs = g_slowed = 0; g_extra_sum_us = 0; g_stats_t0 = now;
+    g_work_sum = g_work_max = 0; g_work_n = 0;
 }
 }  // namespace
 
@@ -140,7 +155,35 @@ void fp_feed_in_hand(int frames) {
 
 void fp_battle_over(void) { g_ema = -1; InterlockedExchange(&g_auto_us, 0); }
 
+static void pace(void);
 void fp_wait(void) {
+    if (g_late) {
+        if (!g_late_armed) {   // present now; the wait comes after it
+            g_late_armed = true;
+            if (g_start_t) {
+                const double w = (qpc() - g_start_t) * 1000.0 / (double)g_freq.QuadPart;
+                g_work_sum += w; g_work_n++; if (w > g_work_max) g_work_max = w;
+            }
+            return;
+        }
+        g_late = false; g_late_armed = false;   // the last Present had no fp_after_present
+        snprintf(g_status + strlen(g_status), sizeof(g_status) - strlen(g_status), "; late frame start OFF (no call after a Present)");
+        ov_log("late frame start: a Present went by without the call after it (the overlay's Present hook isn't in the chain); "
+               "back to the wait before the Present");
+    }
+    pace();
+}
+
+void fp_after_present(void) {
+    if (!g_late || !g_late_armed) return;
+    g_late_armed = false;
+    pace();
+    g_start_t = qpc();
+}
+
+void fp_set_late_start(bool on) { g_late = on; g_late_armed = false; g_start_t = 0; }
+
+static void pace(void) {
     const LONGLONG now = qpc();
     if (!g_stats_t0) g_stats_t0 = now;
     if (now - g_stats_t0 >= g_freq.QuadPart * 60) stats_report(now);
@@ -152,7 +195,7 @@ void fp_wait(void) {
     else {
         g_next += period;
         if (now > g_next + g_period) { g_next = now; g_resyncs++; return; }   // > 1 frame late: start again, no catch-up
-        if (now > g_next) { g_late++; return; }
+        if (now > g_next) { g_late_frames++; return; }
     }
     // most of the wait on the timer (alertable, like the loader's SleepEx), the last ~1.2 ms spinning
     const LONGLONG spin = g_freq.QuadPart * 12 / 10000;
@@ -220,6 +263,8 @@ int fp_apply_ex(uint8_t *base, const FramePacerConfig &in) {
     snprintf(g_status, sizeof(g_status), "on: 60.000 Hz deadline (bngrw.dll+0x%X)%s; time sync %s", call,
              g_timer ? "" : " (no high-resolution timer)", g_cfg.time_sync ? "on" : "off");
     if (g_cfg.time_sync) { size_t n = strlen(g_status); snprintf(g_status + n, sizeof(g_status) - n, " (up to +%d us a frame)", g_cfg.max_us); }
+    if (g_cfg.late_start) { size_t n = strlen(g_status); snprintf(g_status + n, sizeof(g_status) - n, "; late frame start on (the wait after the Present)"); }
+    fp_set_late_start(g_cfg.late_start);
     ov_log("frame pacer: %s", g_status);
     return ND_ON;
 }

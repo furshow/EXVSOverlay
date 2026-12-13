@@ -74,6 +74,7 @@ struct Config {
     bool net_redundancy = false;   // repeat unacked inputs in each battle datagram (applied at game start)
     bool frame_pacer = false;      // 60.000 Hz deadline in place of bngrw.dll's limiter (applied at game start)
     bool time_sync = false;        // with frame_pacer + delay from ping: slow down a little while rivals' inputs run short
+    bool late_frame_start = false; // with frame_pacer: the 60 Hz wait after the Present, not before (applied at game start)
     bool net_early_send = false;   // send the newest battle input right after the game writes it (applied at game start)
     bool vsync_off = false;        // Present with sync interval 0 (live; only with the loader's 60 fps limiter on)
     bool low_latency = true;       // swap chain frame latency 1 while vsync is off (applied at game start)
@@ -146,6 +147,7 @@ static void save_config(void) {
     ini_set("low_latency", "%.0f", cfg.low_latency);
     ini_set("frame_pacer", "%.0f", cfg.frame_pacer);
     ini_set("time_sync", "%.0f", cfg.time_sync);
+    ini_set("late_frame_start", "%.0f", cfg.late_frame_start);
     ini_set("frame_meter", "%.0f", cfg.fd_meter);
     ini_set("skeleton_view", "%.0f", cfg.fd_bones);
     ini_set("hurtboxes", "%.0f", cfg.fd_hurt);
@@ -228,6 +230,7 @@ void menu_load_config(void) {
     ini_get_bool("low_latency", &cfg.low_latency);
     ini_get_bool("frame_pacer", &cfg.frame_pacer);
     ini_get_bool("time_sync", &cfg.time_sync);
+    ini_get_bool("late_frame_start", &cfg.late_frame_start);
     ini_get_bool("frame_meter", &cfg.fd_meter);
     ini_get_bool("skeleton_view", &cfg.fd_bones);
     ini_get_bool("hurtboxes", &cfg.fd_hurt);
@@ -1719,6 +1722,11 @@ static void tab_about(void) {
     if (ImGui::Checkbox("Time sync (next game start)", &cfg.time_sync)) save_config();
     hint("With frame pacer and delay from ping on: while the rivals' inputs arrive just in time, this PC waits up to 1 ms more per "
          "frame so both PCs run at the same pace instead of one freezing now and then. Max: time_sync_max_us in EXVSOverlay.ini.");
+    if (ImGui::Checkbox("Late frame start (next game start)", &cfg.late_frame_start)) save_config();
+    hint("With frame pacer on: the loader waits for the next 60 Hz tick BEFORE showing a frame, so your input always takes a whole "
+         "frame (16.7 ms) to reach the screen. With this the frame is shown as soon as it is ready and the wait comes after it, "
+         "so the next frame reads your input right before its work: input to screen = the frame's work only (a few ms). Best with "
+         "Vsync off. The log says every 60 s how long that work took.");
     ImGui::TextDisabled("Now:"); ImGui::SameLine(); ImGui::TextWrapped("%s", fp_status());
     if (ImGui::Checkbox("Early input send (next game start)", &cfg.net_early_send)) save_config();
     hint("Sends your newest input to the other PCs as soon as the game writes it, instead of with the next network update "

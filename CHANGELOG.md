@@ -4,6 +4,20 @@ All notable changes to EXVS Overlay. The release workflow (.github/workflows/bui
 section of the released version as the release notes.
 
 ## [Unreleased]
+### Display
+- **Low latency present (on by default; only with Vsync off at game start; About tab or `low_latency=0`).** The game
+  lets up to 3 finished frames wait to be shown; now it is 1, so the frame that read your input reaches the screen
+  sooner whenever the PC or GPU falls a little behind. On the vkd3d-proton setup of these game folders it sets
+  `VKD3D_SWAPCHAIN_LATENCY_FRAMES=1` before the game creates its swap chain (a value you set yourself is kept); on a
+  swap chain with a frame latency object it uses `SetMaximumFrameLatency(1)` and waits on that object after each
+  present (at most 17 ms; 3 timeouts in a row turn it off). The log says every 60 s how long Present takes.
+  Idea from ServerOmega's exvs2-client ("LowLatencyPresent"); own code.
+- **Late frame start (off by default; needs frame pacer; About tab or `late_frame_start=1`).** The loader waits for
+  the next 60 Hz tick before showing a frame, and the game reads the pad right after: input to screen was always a
+  whole frame (16.7 ms). Now the frame is shown as soon as it is ready and the same 60.000 Hz wait comes after it,
+  so the next frame reads the pad right before its work: input to screen = the frame's work (a few ms). If the
+  overlay's Present hook is ever missed it goes back to the old order by itself. The log says every 60 s how long
+  the work took. Idea from ServerOmega's exvs2-client ("LateFrameStart"); own code.
 ### Online
 - **Short wait rescue (off by default; About tab or `net_rescue_ms=1..8`).** When a rival's input is a little late
   the game freezes a whole frame (16.7 ms) and only reads the network again in the next one. Now the frame first
@@ -16,14 +30,6 @@ section of the released version as the release notes.
   the delay goes to 1. Back to 2 when the ping goes 4 ms above the limit, 2 rescues time out within 10 s, frames
   freeze right after, or the ping asks for more; not again for 30 s, and not after leaving twice in a battle.
   `net_delay_fixed=1` still means 2. Idea from ServerOmega's exvs2-client ("UltraLowDelayRttMs"); own code.
-### Display
-- **Low latency present (on by default; only with Vsync off at game start; About tab or `low_latency=0`).** The game
-  lets up to 3 finished frames wait to be shown; now it is 1, so the frame that read your input reaches the screen
-  sooner whenever the PC or GPU falls a little behind. On the vkd3d-proton setup of these game folders it sets
-  `VKD3D_SWAPCHAIN_LATENCY_FRAMES=1` before the game creates its swap chain (a value you set yourself is kept); on a
-  swap chain with a frame latency object it uses `SetMaximumFrameLatency(1)` and waits on that object after each
-  present (at most 17 ms; 3 timeouts in a row turn it off). The log says every 60 s how long Present takes.
-  Idea from ServerOmega's exvs2-client ("LowLatencyPresent"); own code.
 
 ## [1.4.0] - 2026-12-09
 ### Live (experimental, public testing)

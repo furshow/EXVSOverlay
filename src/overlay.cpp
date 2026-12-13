@@ -456,6 +456,7 @@ static HRESULT STDMETHODCALLTYPE hk_present(IDXGISwapChain *sc, UINT sync, UINT 
     const LONGLONG t0 = ll_now();
     const HRESULT r = oPresent(sc, sync, flags);
     ll_after_present(sc, t0, ll_now());   // low latency present: wait on the latency object, stats
+    fp_after_present();                   // late frame start: the 60 Hz wait goes here, after the Present
     return r;
 }
 static HRESULT STDMETHODCALLTYPE hk_present1(IDXGISwapChain1 *sc, UINT sync, UINT flags, const DXGI_PRESENT_PARAMETERS *p) {
@@ -466,6 +467,7 @@ static HRESULT STDMETHODCALLTYPE hk_present1(IDXGISwapChain1 *sc, UINT sync, UIN
     const LONGLONG t0 = ll_now();
     const HRESULT r = oPresent1(sc, sync, flags, p);
     ll_after_present(sc, t0, ll_now());
+    fp_after_present();
     return r;
 }
 static HRESULT STDMETHODCALLTYPE hk_resize_buffers(IDXGISwapChain *sc, UINT n, UINT w, UINT h, DXGI_FORMAT f, UINT fl) {
@@ -741,6 +743,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
             fp.enabled = GetPrivateProfileIntA("Overlay", "frame_pacer", 0, ini) != 0;
             fp.time_sync = fp.enabled && np.enabled && GetPrivateProfileIntA("Overlay", "time_sync", 0, ini) != 0;
             fp.max_us = (int)GetPrivateProfileIntA("Overlay", "time_sync_max_us", fp.max_us, ini);
+            fp.late_start = fp.enabled && GetPrivateProfileIntA("Overlay", "late_frame_start", 0, ini) != 0;   // wait after the Present
             fp_apply(fp);
             es_apply((uint8_t *)GetModuleHandleW(NULL), GetPrivateProfileIntA("Overlay", "net_early_send", 0, ini) != 0);   // newest input sent in the same frame
             if (nrs_apply((uint8_t *)GetModuleHandleW(NULL), (int)GetPrivateProfileIntA("Overlay", "net_rescue_ms", 0, ini)) == 1)   // late input: read the network again before freezing
