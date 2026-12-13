@@ -10,7 +10,12 @@ struct NetPingConfig {
     int fixed = 0;       // net_delay_fixed: > 0 = this delay for the whole online battle (2..12), nothing changes it
     bool agree = true;   // net_delay_agree: tell the rivals what delay this PC asks for and use the highest asked
     int jitter_pct = 100; // net_delay_jitter: % of the ping's spread ((p95 - p50) / 2) added to the margin, 0 = off
+    bool subframe = false; // net_subframe_sync: time the rivals' battle clocks through the pings, nudge the frame pacer
+    int ultra_ms = 0;    // net_delay_ultra_ms: > 0 = may go 2 -> 1 while the ping (p95, minus the pong's frame) stays
+                         // at or under this; needs the short wait rescue (np_set_rescue_probe) and net_delay_min <= 2
 };
+// the short wait rescue's timed-out rescues after a QPC time (netrescue.cpp nrs_timeouts_since); without it no delay 1
+void np_set_rescue_probe(int (*timeouts_since)(long long qpc_time));
 // frames of delay the ping asks for: 1 + ceil(((p90 - 16.7) / 2 + extra) / 16.67)  (p50 unused, logged)
 int np_frames_for(double p50_ms, double p90_ms, int extra_ms);
 // with the ping's spread: + jitter_pct % of (p95 - p50) / 2, at most 2 frames (33 ms) more
@@ -27,7 +32,14 @@ void np_set_report(void (*fn)(const NrItem *items, int n), int after_ms = 60000)
 struct NpLink { uint32_t ip; uint16_t port; float p50, p90; float loss; int n; };   // ip / port in network order; loss 0..1
 int np_links(NpLink *out, int cap);
 
+// desync finder (desync.cpp): say it in the ping bytes, call frame_cb once per new battle frame (battle thread);
+// the battle rivals whose overlay says it has it on (last 3 s)
+void np_set_desync(bool on, void (*frame_cb)(void *pad, uint32_t frame));
+int np_desync_rivals(uint32_t *ip, uint16_t *port, int cap);
+
 // for the tests: the per-frame step on a PadSync holder, and the RTT the hooks measured so far
 void np_tick(void **holder);
 bool np_target(int *frames, double *p50, double *p90, int *peers);
+bool np_phase(double *theta_frames, int *peers);   // sub-frame sync: offset to the rivals (+ = ahead), last 0.25 s
+int np_phase_us(void);                              // the nudge it gives the pacer
 int np_apply_ex(uint8_t *iat_base, uint8_t *code_base, const NetPingConfig &c);   // imports of one module, code of another

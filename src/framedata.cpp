@@ -224,6 +224,7 @@ static bool still_valid(const Battle &b) {
 }
 
 static volatile LONG g_want;     // features enabled (set by fd_tick from the menu config)
+static volatile LONG g_units_ping, g_units_rescan;   // desync finder: wants the unit list (any mode) / scan again now
 static volatile LONG g_bones_bad;   // a unit's bone array is missing / stale (set by fd_bones)
 
 // Bone arrays: the pointer path to them differs between units, so they are found by what they are: a run of 4x4
@@ -381,7 +382,8 @@ static DWORD WINAPI discovery_thread(LPVOID) {
     char last_log[200] = "";
     for (;;) {
         Sleep(250);
-        if (!g_want) continue;
+        const bool units_only = !g_want && g_units_ping && GetTickCount() - (DWORD)g_units_ping < 5000;   // desync finder
+        if (!g_want && !units_only) continue;
         if (g_part_req && !g_part_ready) {                                    // a weapon part skeleton is wanted
             uintptr_t u = g_req_unit; unsigned short pid = g_req_part;
             uintptr_t got[4] = {}; int nf = find_part(u, HIT_PARTS[pid], got); uintptr_t at = got[0];
@@ -395,7 +397,11 @@ static DWORD WINAPI discovery_thread(LPVOID) {
         last_main = GetTickCount();
         Battle cur;
         AcquireSRWLockShared(&g_lock); cur = g_battle; ReleaseSRWLockShared(&g_lock);
-        if (still_valid(cur) && GetTickCount() - last_full < 10000) {
+        if (units_only) {   // online (desync finder): the units only, a full scan when they changed / were asked for
+            bool ok = cur.units.size() >= 2;
+            for (auto &u : cur.units) { const VT *v = vt_of(rp(u.addr)); ok = ok && v && v->kind == K_UNIT; }
+            if (!InterlockedExchange(&g_units_rescan, 0) && (ok ? GetTickCount() - last_full < 30000 : GetTickCount() - last_full < 3000)) continue;
+        } else if (still_valid(cur) && GetTickCount() - last_full < 10000) {
             if (g_bones_bad && GetTickCount() - last_bones > 2000) {          // a skeleton went stale: find them again
                 InterlockedExchange(&g_bones_bad, 0); last_bones = GetTickCount();
                 scan_bones(cur);
@@ -410,7 +416,7 @@ static DWORD WINAPI discovery_thread(LPVOID) {
             for (auto &o : cur.units) if (o.addr == u.addr) { u.bones = o.bones; u.nbones = o.nbones; }
             need |= !u.bones;
         }
-        if (need && b.flow_ok && !b.flow_other) { scan_bones(b); last_bones = GetTickCount(); }
+        if (need && b.flow_ok && !b.flow_other && !units_only) { scan_bones(b); last_bones = GetTickCount(); }
 
         if (b.from_core) {
             int alive = 0; for (auto &u : b.units) alive += u.bones != 0;
@@ -1132,3 +1138,20 @@ int fd_bones(int i, float (*out)[3], int max) {   // world positions of the unit
     for (int b = 0; b < n; b++) { out[k][0] = m[b][12]; out[k][1] = m[b][13]; out[k][2] = m[b][14]; k++; }
     return k;
 }
+
+// desync finder (desync.cpp): the units of the last heap scan in any mode (online included), read only
+int fd_unit_list(uintptr_t *addr, char (*code)[16], int max) {
+    int n = 0;
+    AcquireSRWLockShared(&g_lock);
+    for (auto &u : g_battle.units) {
+        if (n >= max) break;
+        addr[n] = u.addr;
+        size_t k = strcspn(u.name, "_"); if (k > 15) k = 15;
+        memcpy(code[n], u.name, k); code[n][k] = 0;
+        n++;
+    }
+    ReleaseSRWLockShared(&g_lock);
+    return n;
+}
+void fd_units_ping(void) { InterlockedExchange(&g_units_ping, (LONG)(GetTickCount() | 1)); }
+void fd_units_rescan(void) { InterlockedExchange(&g_units_rescan, 1); }

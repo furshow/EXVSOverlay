@@ -2,7 +2,7 @@
 // rewritten, the stub runs our step and then the game's real local-input step on a fake PadSync); pings over UDP
 // loopback through this exe's own sendto / recvfrom imports giving the RTT; pings from before the battle frames move
 // (+1 s) ignored; raises at battle start, cap, offline, LAN / In Store (+0xC4 lock); lowers after 10 s when the ping allows it, with
-// a floor after frames froze. Takes ~45 s (real time).
+// a floor after frames froze. Takes ~45 s (real time). "ultra" mode: delay 1 at a LAN ping with the rescue (~50 s).
 //   np_test.exe <vsac29_Release.exe>
 //   build: py -m ziglang c++ -target x86_64-windows-gnu -O2 -std=c++17 -Isrc -o build/np_test.exe test/np_test.cpp src/netping.cpp src/netreport.cpp src/framepacer.cpp src/nettrace.cpp -lws2_32 -lwinhttp
 #include <winsock2.h>
@@ -22,6 +22,8 @@ static void on_report(const NrItem *it, int n) { g_rep_calls++; g_rep_n = n; mem
 void ov_log(const char *fmt, ...) { va_list ap; va_start(ap, fmt); printf("  log: "); vprintf(fmt, ap); va_end(ap); printf("\n"); }
 
 static int bad;
+static int g_to;   // the short wait rescue's timeouts in the asked window (ultra mode)
+static int test_timeouts(long long) { return g_to; }
 static void check(bool ok, const char *what) { printf("%s %s\n", ok ? "PASS" : "FAIL", what); if (!ok) bad++; }
 
 static const uint32_t L = 0x56e670f6;
@@ -54,7 +56,9 @@ int main(int argc, char **argv) {
     NetPingConfig off;
     check(np_apply_ex((uint8_t *)GetModuleHandleW(NULL), exe, off) == ND_OFF && memcmp(site0, exe + 0xDD5E03, 5) == 0, "disabled: nothing hooked");
     const bool fixed = argc > 2 && strcmp(argv[2], "fixed") == 0;   // np_test.exe <exe> fixed: the fixed-delay mode
-    NetPingConfig c; c.enabled = true; c.max = 6; c.extra_ms = 8; if (fixed) c.fixed = 7;
+    const bool ultra = argc > 2 && strcmp(argv[2], "ultra") == 0;   // np_test.exe <exe> ultra: delay 1 (~45 s)
+    const bool phase = argc > 2 && strcmp(argv[2], "phase") == 0;   // np_test.exe <exe> phase: sub-frame sync (~15 s)
+    NetPingConfig c; c.enabled = true; c.max = 6; c.extra_ms = 8; if (fixed) c.fixed = 7; if (ultra) c.ultra_ms = 26; if (phase) c.subframe = true;
     check(np_apply_ex((uint8_t *)GetModuleHandleW(NULL), exe, c) == ND_ON, "applies on this exe");
     uint8_t *site = exe + 0xDD5E03;
     uint8_t *stub = site + 5 + *(int32_t *)(site + 1);
@@ -105,6 +109,84 @@ int main(int argc, char **argv) {
         static FakePad off1; off1 = pad; u32(off1, 4) = 4; *(uint64_t *)(off1.b + 0x28) = 1; holder = &off1;
         for (int i = 0; i < 5; i++) { frame++; step((void **)&holder); }
         check(u32(off1, 4) == 4, "fixed: offline (no rival PC) not touched");
+        printf("status: %s\n", np_status());
+        printf("%s\n", bad ? "FAILED" : "ALL PASS");
+        return bad;
+    }
+    if (phase) {   // the rival's overlay is played by socket b through ws2_32's own sendto / recvfrom (not hooked)
+        HMODULE ws = GetModuleHandleA("ws2_32.dll");
+        auto raw_send = (int (WSAAPI *)(SOCKET, const char *, int, int, const sockaddr *, int))GetProcAddress(ws, "sendto");
+        auto raw_recv = (int (WSAAPI *)(SOCKET, char *, int, int, sockaddr *, int *))GetProcAddress(ws, "recvfrom");
+        static FakePad pp; pp = pad; u32(pp, 4) = 3; holder = &pp;
+        LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
+        auto qnow = []() { LARGE_INTEGER t; QueryPerformanceCounter(&t); return t.QuadPart; };
+        LONGLONG t_frame = qnow();
+        auto our_clock = [&](LONGLONG t) { double fr = (t - t_frame) * 60.0 / fq.QuadPart; if (fr > 0.999) fr = 0.999; return frame + fr; };
+        uint8_t last_out[64] = {}; int sent_v1_cap = 0, sent_v2 = 0;
+        // one frame: our step, a ping a -> b (hooked: our bytes), b answers with the rival's bytes from a clock `lag` frames behind ours
+        auto frame_go = [&](double lag, int mode /* 0 old overlay, 1 v1 + reads v2, 2 v2 */, double their_d) {
+            frame++; step((void **)&holder); t_frame = qnow();
+            uint8_t d[64]; static uint64_t kk = 1000; kk++;
+            int n = input(d, (uint32_t)kk); n += ping(d + n, kk, true);
+            sendto(a, (const char *)d, n, 0, (sockaddr *)&sb, sizeof(sb));
+            char rx[256]; sockaddr_in from; int fl = sizeof(from);
+            int r = raw_recv(b, rx, sizeof(rx), 0, (sockaddr *)&from, &fl);
+            if (r >= 52) { memcpy(last_out, rx + 28, 24); if (last_out[18] == 'D' && (last_out[21] & 2)) sent_v1_cap++; if (last_out[18] == 2) sent_v2++; }
+            uint8_t o[24]; ping(o, kk, false);
+            if (mode == 1) { o[17] = 'X'; o[18] = 'D'; o[19] = 1; o[20] = 3; o[21] = 2; o[22] = 0; uint8_t x = 0xA5; for (int i = 17; i < 23; i++) x = (uint8_t)((x ^ o[i]) * 31 + 7); o[23] = x; }
+            if (mode == 2) {
+                const double rc = our_clock(qnow()) - lag; const uint32_t f = (uint32_t)rc;
+                o[17] = 'X'; o[18] = 2; o[19] = 3; o[20] = (uint8_t)f; o[21] = (uint8_t)((rc - f) * 256); o[22] = (uint8_t)(int8_t)(int)(their_d * 16);
+                uint8_t x = 0x5A; for (int i = 17; i < 23; i++) x = (uint8_t)((x ^ o[i]) * 29 + 11); o[23] = x;
+            }
+            raw_send(b, (const char *)o, 24, 0, (sockaddr *)&sa, sizeof(sa));
+            fl = sizeof(from); recvfrom(a, rx, sizeof(rx), 0, (sockaddr *)&from, &fl);   // hooked: reads the rival's bytes
+            while ((qnow() - t_frame) * 1000.0 / fq.QuadPart < 16.0) YieldProcessor();
+        };
+        for (int i = 0; i < 30; i++) frame_go(0, 0, 0);
+        double th; int np_ = 0;
+        check(last_out[17] == 'X' && last_out[18] == 'D' && sent_v1_cap > 20, "old-overlay rival: our pings stay v1 (and say we read v2)");
+        check(!np_phase(&th, &np_), "old-overlay rival: no clock offset");
+        for (int i = 0; i < 10; i++) frame_go(0, 1, 0);
+        sent_v2 = 0;
+        for (int i = 0; i < 150; i++) frame_go(0.5, 2, -0.5);   // rival half a frame behind: it measures D = -0.5 + trip
+        const int dq = (int8_t)last_out[22];
+        printf("  our v2 ping: frame byte %u (ours %u), D sent %d/16 frame\n", last_out[20], (uint8_t)frame, dq);
+        check(sent_v2 > 100 && last_out[18] == 2, "rival reads v2: our pings are v2");
+        check(dq >= 6 && dq <= 10, "the D we report is ~+0.5 frame (8/16): its clock was half a frame behind ours");
+        check(np_phase(&th, &np_) && np_ == 1 && th > 0.42 && th < 0.58, "offset to the rival ~ +0.5 frame (this PC ahead)");
+        printf("  offset %+.3f frames, nudge %+d us\n", th, np_phase_us());
+        check(np_phase_us() > 55 && np_phase_us() < 80, "nudge: ~+69 us a frame (longer frames, ~2 s to close)");
+        for (int i = 0; i < 150; i++) frame_go(-0.5, 2, 0.5);
+        check(np_phase(&th, &np_) && th < -0.42 && th > -0.58 && np_phase_us() < -55, "rival half a frame ahead: offset -0.5, shorter frames");
+        for (int i = 0; i < 150; i++) frame_go(3.0, 2, -3.0);
+        check(np_phase_us() == 167, "3 frames apart: nudge capped at +167 us (59.4 Hz)");
+        for (int i = 0; i < 150; i++) frame_go(0.01, 2, -0.01);
+        check(np_phase_us() == 0, "0.01 frame apart: inside the dead band, no nudge");
+        printf("%s\n", bad ? "FAILED" : "ALL PASS");
+        return bad;
+    }
+    if (ultra) {   // LAN-like pings (loopback), the short wait rescue stood in by g_to
+        np_set_rescue_probe(test_timeouts);
+        static FakePad pu; pu = pad; u32(pu, 4) = 2; holder = &pu;
+        frame++; step((void **)&holder);   // frames start moving at delay 2
+        auto run = [&](int ms) { for (int t = 0; t < ms; t += 50) { pings(1, 0); frame++; step((void **)&holder); Sleep(50); } };
+        run(10000);
+        check(u32(pu, 4) == 2, "first 10 s: stays at 2 (start never goes below 3 by itself, 2 -> 1 not in the start)");
+        g_to = 1; run(6000);
+        check(u32(pu, 4) == 2, "15 s steady at 2, but a rescue timed out in the last 10 s: stays at 2");
+        g_to = 0; run(1000);
+        check(u32(pu, 4) == 1, "15 s steady, low ping, no rescue timeout: 2 -> 1");
+        run(2000);
+        check(u32(pu, 4) == 1, "stays at 1 while the ping asks for 2 or less (the normal raise doesn't take it back)");
+        g_to = 2; run(200);
+        check(u32(pu, 4) == 2, "2 rescues timed out within 10 s: 1 -> 2");
+        g_to = 0; run(16000);
+        check(u32(pu, 4) == 2, "not again within 30 s of leaving");
+        run(15000);
+        check(u32(pu, 4) == 1, "after 30 s, steady again: 2 -> 1");
+        u32(pu, 4) = 3; run(200);
+        check(u32(pu, 4) >= 2, "the game's ramp moved it: not held at 1");
         printf("status: %s\n", np_status());
         printf("%s\n", bad ? "FAILED" : "ALL PASS");
         return bad;

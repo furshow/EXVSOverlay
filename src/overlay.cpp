@@ -26,6 +26,9 @@
 #include "nettrace.h"
 #include "netredund.h"
 #include "framepacer.h"
+#include "lowlat.h"
+#include "netrescue.h"
+#include "desync.h"
 #include "netping.h"
 #include "netreport.h"
 #include "netv6.h"
@@ -447,14 +450,26 @@ static UINT present_sync(IDXGISwapChain *sc, UINT sync, UINT *flags) {
     return 0;
 }
 static HRESULT STDMETHODCALLTYPE hk_present(IDXGISwapChain *sc, UINT sync, UINT flags) {
-    if (!(flags & DXGI_PRESENT_TEST)) { up_frame(sc); render_overlay(sc); }
+    if (flags & DXGI_PRESENT_TEST) return oPresent(sc, sync, flags);
+    up_frame(sc); render_overlay(sc);
     sync = present_sync(sc, sync, &flags);
-    return oPresent(sc, sync, flags);
+    ll_before_present(sc);
+    const LONGLONG t0 = ll_now();
+    const HRESULT r = oPresent(sc, sync, flags);
+    ll_after_present(sc, t0, ll_now());   // low latency present: wait on the latency object, stats
+    fp_after_present();                   // late frame start: the 60 Hz wait goes here, after the Present
+    return r;
 }
 static HRESULT STDMETHODCALLTYPE hk_present1(IDXGISwapChain1 *sc, UINT sync, UINT flags, const DXGI_PRESENT_PARAMETERS *p) {
-    if (!(flags & DXGI_PRESENT_TEST)) { up_frame(sc); render_overlay(sc); }
+    if (flags & DXGI_PRESENT_TEST) return oPresent1(sc, sync, flags, p);
+    up_frame(sc); render_overlay(sc);
     sync = present_sync(sc, sync, &flags);
-    return oPresent1(sc, sync, flags, p);
+    ll_before_present(sc);
+    const LONGLONG t0 = ll_now();
+    const HRESULT r = oPresent1(sc, sync, flags, p);
+    ll_after_present(sc, t0, ll_now());
+    fp_after_present();
+    return r;
 }
 static HRESULT STDMETHODCALLTYPE hk_resize_buffers(IDXGISwapChain *sc, UINT n, UINT w, UINT h, DXGI_FORMAT f, UINT fl) {
     if (g_imgui_ready) release_targets();    // must drop backbuffer refs or ResizeBuffers fails
@@ -464,6 +479,7 @@ static HRESULT STDMETHODCALLTYPE hk_resize_buffers(IDXGISwapChain *sc, UINT n, U
         return r;
     }
     r = oResizeBuffers(sc, n, w, h, f, fl);
+    ll_swapchain_reset();
     ov_log("ResizeBuffers(%u, %ux%u, fmt %d) -> 0x%08lx", n, w, h, (int)f, (unsigned long)r);
     return r;                                // targets are recreated lazily on the next Present
 }
@@ -719,16 +735,31 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
             np.extra_ms = (int)GetPrivateProfileIntA("Overlay", "net_delay_ping_ms", np.extra_ms, ini);
             np.agree = GetPrivateProfileIntA("Overlay", "net_delay_agree", 1, ini) != 0;   // tell the rivals, use the highest asked
             np.jitter_pct = (int)GetPrivateProfileIntA("Overlay", "net_delay_jitter", np.jitter_pct, ini);   // % of the ping spread in the margin
+            np.ultra_ms = (int)GetPrivateProfileIntA("Overlay", "net_delay_ultra_ms", 0, ini);   // > 0: delay 1 at a steady low ping
+            np.subframe = GetPrivateProfileIntA("Overlay", "net_subframe_sync", 0, ini) != 0 &&   // rivals' clocks through the pings
+                          GetPrivateProfileIntA("Overlay", "frame_pacer", 0, ini) != 0;            // (the nudge needs the pacer)
             if (fixed > 0) { np.enabled = true; np.fixed = fixed; }
             nr_set_enabled(GetPrivateProfileIntA("Overlay", "net_report", 1, ini) != 0);   // path ping to the card server
             np_set_report(nr_send);
             np_apply((uint8_t *)GetModuleHandleW(NULL), np);
+            DesyncConfig dc;   // desync finder: unit hashes every battle frame, compared with the rivals' (np's frame step)
+            dc.enabled = GetPrivateProfileIntA("Overlay", "desync_finder", 0, ini) != 0;
+            dc.file = GetPrivateProfileIntA("Overlay", "desync_finder_file", 1, ini) != 0;
+            if (dc.enabled && !np.enabled) ov_log("desync finder: needs delay from ping (net_delay=1, net_delay_ping=1), off");
+            else if (dsf_apply((uint8_t *)GetModuleHandleW(NULL), dc)) np_set_desync(true, dsf_frame);
             FramePacerConfig fp;   // 60.000 Hz pacer in place of the loader's limiter + time sync (phase 3)
             fp.enabled = GetPrivateProfileIntA("Overlay", "frame_pacer", 0, ini) != 0;
             fp.time_sync = fp.enabled && np.enabled && GetPrivateProfileIntA("Overlay", "time_sync", 0, ini) != 0;
             fp.max_us = (int)GetPrivateProfileIntA("Overlay", "time_sync_max_us", fp.max_us, ini);
+            fp.late_start = fp.enabled && GetPrivateProfileIntA("Overlay", "late_frame_start", 0, ini) != 0;   // wait after the Present
+            fp.catch_up = fp.enabled && np.enabled && GetPrivateProfileIntA("Overlay", "catch_up", 0, ini) != 0;   // behind: shorter frames
+            fp.catch_up_pct = (int)GetPrivateProfileIntA("Overlay", "catch_up_pct", fp.catch_up_pct, ini);
+            fp.catch_up_max = (int)GetPrivateProfileIntA("Overlay", "catch_up_max", fp.catch_up_max, ini);
             fp_apply(fp);
             es_apply((uint8_t *)GetModuleHandleW(NULL), GetPrivateProfileIntA("Overlay", "net_early_send", 0, ini) != 0);   // newest input sent in the same frame
+            if (nrs_apply((uint8_t *)GetModuleHandleW(NULL), (int)GetPrivateProfileIntA("Overlay", "net_rescue_ms", 0, ini)) == 1)   // late input: read the network again before freezing
+                np_set_rescue_probe(nrs_timeouts_since);   // delay 1 needs it
+            else if (np.ultra_ms) ov_log("net ping delay: net_delay_ultra_ms=%d set, but the short wait rescue is off (net_rescue_ms): no delay 1", np.ultra_ms);
         }
         {   // input redundancy (menu disabled too); before the trace so the trace logs the game's own datagrams
             NetRedundConfig nr;
@@ -739,6 +770,8 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
             netredund_init(nr);
         }
         ov_set_vsync_off(GetPrivateProfileIntA("Overlay", "vsync_off", 0, ini) != 0);   // Present sync 0 (menu disabled too)
+        ll_early_init(GetPrivateProfileIntA("Overlay", "low_latency", 1, ini) != 0,   // swap chain latency 1, before it is created
+                      GetPrivateProfileIntA("Overlay", "vsync_off", 0, ini) != 0);
         if (GetPrivateProfileIntA("Overlay", "net_trace", 0, ini)) nettrace_init();   // read-only traffic trace
         live_patch_init(GetPrivateProfileIntA("Overlay", "live_broadcast", 0, ini) != 0);   // spectating (menu disabled too)
 

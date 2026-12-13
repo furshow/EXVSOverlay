@@ -17,6 +17,9 @@ void ov_set_vsync_off(bool on);   // overlay.cpp
 #include "netping.h"
 #include "netreport.h"
 #include "framepacer.h"
+#include "lowlat.h"
+#include "netrescue.h"
+#include "desync.h"
 #include "framedata.h"
 
 static const int ARCADE_COUNT = 2;   // Card, Coin
@@ -67,11 +70,18 @@ struct Config {
     bool net_delay_agree = true;   // tell the rivals the delay this PC asks for, use the highest asked (applied at game start)
     bool net_ipv6 = true;          // IPv6 path to rivals with this overlay and IPv6 (applied at game start)
     int net_delay_fixed = 0;       // > 0: this delay for the whole online battle (overrides the two above)
+    int net_rescue_ms = 0;         // > 0: a frame missing a rival's input reads the network again for up to N ms (game start)
+    int net_delay_ultra_ms = 0;    // > 0: delay 1 while the ping stays under this (needs the rescue; game start)
     bool net_redundancy = false;   // repeat unacked inputs in each battle datagram (applied at game start)
     bool frame_pacer = false;      // 60.000 Hz deadline in place of bngrw.dll's limiter (applied at game start)
     bool time_sync = false;        // with frame_pacer + delay from ping: slow down a little while rivals' inputs run short
+    bool late_frame_start = false; // with frame_pacer: the 60 Hz wait after the Present, not before (applied at game start)
+    bool net_subframe_sync = false; // with frame_pacer + delay from ping: line the battle clocks up with the rivals' (game start)
+    bool catch_up = false;          // with frame_pacer + delay from ping: shorter frames while this PC is behind (game start)
+    bool desync_finder = false;     // with delay from ping: hash the units every battle frame, compare with the rivals (game start)
     bool net_early_send = false;   // send the newest battle input right after the game writes it (applied at game start)
     bool vsync_off = false;        // Present with sync interval 0 (live; only with the loader's 60 fps limiter on)
+    bool low_latency = true;       // swap chain frame latency 1 while vsync is off (applied at game start)
     bool show_net = true;          // connection bar in online battles: ping and path to each rival
     float net_x = -1, net_y = -1;  // its position (fraction of the screen), -1 = net_corner
     int net_corner = 0;
@@ -134,10 +144,17 @@ static void save_config(void) {
     ini_set("net_delay_agree", "%.0f", cfg.net_delay_agree);
     ini_set("net_ipv6", "%.0f", cfg.net_ipv6);
     ini_set("net_delay_fixed", "%.0f", cfg.net_delay_fixed);
+    ini_set("net_rescue_ms", "%.0f", cfg.net_rescue_ms);
+    ini_set("net_delay_ultra_ms", "%.0f", cfg.net_delay_ultra_ms);
     ini_set("net_early_send", "%.0f", cfg.net_early_send);
     ini_set("vsync_off", "%.0f", cfg.vsync_off);
+    ini_set("low_latency", "%.0f", cfg.low_latency);
     ini_set("frame_pacer", "%.0f", cfg.frame_pacer);
     ini_set("time_sync", "%.0f", cfg.time_sync);
+    ini_set("late_frame_start", "%.0f", cfg.late_frame_start);
+    ini_set("net_subframe_sync", "%.0f", cfg.net_subframe_sync);
+    ini_set("desync_finder", "%.0f", cfg.desync_finder);
+    ini_set("catch_up", "%.0f", cfg.catch_up);
     ini_set("frame_meter", "%.0f", cfg.fd_meter);
     ini_set("skeleton_view", "%.0f", cfg.fd_bones);
     ini_set("hurtboxes", "%.0f", cfg.fd_hurt);
@@ -213,10 +230,17 @@ void menu_load_config(void) {
     ini_get_bool("net_delay_agree", &cfg.net_delay_agree);
     ini_get_bool("net_ipv6", &cfg.net_ipv6);
     ini_get_int("net_delay_fixed", &cfg.net_delay_fixed);
+    ini_get_int("net_rescue_ms", &cfg.net_rescue_ms);
+    ini_get_int("net_delay_ultra_ms", &cfg.net_delay_ultra_ms);
     ini_get_bool("net_early_send", &cfg.net_early_send);
     ini_get_bool("vsync_off", &cfg.vsync_off);
+    ini_get_bool("low_latency", &cfg.low_latency);
     ini_get_bool("frame_pacer", &cfg.frame_pacer);
     ini_get_bool("time_sync", &cfg.time_sync);
+    ini_get_bool("late_frame_start", &cfg.late_frame_start);
+    ini_get_bool("net_subframe_sync", &cfg.net_subframe_sync);
+    ini_get_bool("desync_finder", &cfg.desync_finder);
+    ini_get_bool("catch_up", &cfg.catch_up);
     ini_get_bool("frame_meter", &cfg.fd_meter);
     ini_get_bool("skeleton_view", &cfg.fd_bones);
     ini_get_bool("hurtboxes", &cfg.fd_hurt);
@@ -622,10 +646,29 @@ static void section(const char *title) {
     ImGui::Separator();
 }
 
+// the explanation of the option drawn just before: a small (?) on its line; the text shows as a tooltip when the
+// mouse is over the (?) or over the option itself (or the option has the keyboard / controller focus)
 static void hint(const char *text) {
-    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-    ImGui::TextWrapped("%s", text);
+    const bool on_item = ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled) ||
+                         (ImGui::IsItemFocused() && ImGui::GetIO().NavVisible);   // NavVisible: moved with keyboard / controller, not the mouse
+    ImGui::SameLine();
+    ImGui::TextDisabled("(?)");
+    if (on_item || ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) {
+        ImGui::BeginTooltip();
+        ImGui::PushTextWrapPos(ImGui::GetFontSize() * 30.0f);
+        ImGui::TextUnformatted(text);
+        ImGui::PopTextWrapPos();
+        ImGui::EndTooltip();
+    }
+}
+
+static void section_hint(const char *title, const char *text) {   // section() with a (?) next to its title
+    ImGui::Spacing();
+    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.45f, 0.68f, 1.0f, 1.0f));
+    ImGui::TextUnformatted(title);
     ImGui::PopStyleColor();
+    hint(text);
+    ImGui::Separator();
 }
 
 static void frame_stats(float *avg_ms, float *worst_ms) {
@@ -1616,8 +1659,7 @@ static void updates_section(void) {
 }
 
 static void tab_training(void) {
-    section("Training tools");
-    hint("Only in Training and in Practice vs CPU. They turn themselves off in every other mode, online included.");
+    section_hint("Training tools", "Only in Training and in Practice vs CPU. They turn themselves off in every other mode, online included.");
     if (ImGui::Checkbox("Frame meter", &cfg.fd_meter)) save_config();
     hint("Two bars with the last 90 frames of you and your target, plus startup, total frames and frame advantage on hit after each attack. "
          "While this menu is open you can drag it anywhere.");
@@ -1708,16 +1750,57 @@ static void tab_about(void) {
     if (ImGui::Checkbox("Time sync (next game start)", &cfg.time_sync)) save_config();
     hint("With frame pacer and delay from ping on: while the rivals' inputs arrive just in time, this PC waits up to 1 ms more per "
          "frame so both PCs run at the same pace instead of one freezing now and then. Max: time_sync_max_us in EXVSOverlay.ini.");
+    if (ImGui::Checkbox("Late frame start (next game start)", &cfg.late_frame_start)) save_config();
+    hint("With frame pacer on: the loader waits for the next 60 Hz tick BEFORE showing a frame, so your input always takes a whole "
+         "frame (16.7 ms) to reach the screen. With this the frame is shown as soon as it is ready and the wait comes after it, "
+         "so the next frame reads your input right before its work: input to screen = the frame's work only (a few ms). Best with "
+         "Vsync off. The log says every 60 s how long that work took.");
+    if (ImGui::Checkbox("Sub-frame sync (next game start)", &cfg.net_subframe_sync)) save_config();
+    hint("With frame pacer and delay from ping on: this PC and the rivals' overlays time each other's battle frames through the pings "
+         "the game already sends, and the pacer runs a little faster or slower (59.4 to 60.6 fps) until both start their frames at "
+         "the same moment, so neither waits for the other's inputs. Rivals need this overlay version with it on too; without it nothing changes.");
     ImGui::TextDisabled("Now:"); ImGui::SameLine(); ImGui::TextWrapped("%s", fp_status());
+    if (ImGui::Checkbox("Catch-up (next game start)", &cfg.catch_up)) save_config();
+    hint("With frame pacer and delay from ping on: after a hitch on this PC (disk, shaders, antivirus) it is a few frames "
+         "behind the rivals, and they freeze on every late input of yours. With this on it runs shorter frames (up to 25%, "
+         "catch_up_pct) until it is back in step, at most 12 frames in one go (catch_up_max), and only while the rivals' "
+         "inputs for the next frames are already here: it never guesses. Only your own PC changes. Best with Vsync off.");
     if (ImGui::Checkbox("Early input send (next game start)", &cfg.net_early_send)) save_config();
     hint("Sends your newest input to the other PCs as soon as the game writes it, instead of with the next network update "
          "(that can be up to one frame later). Inputs keep their frames; only the moment they leave changes, and each PC can "
          "use it on its own. The log says every 30 s how many inputs left early: if none do, this PC already sends them in time.");
     ImGui::TextDisabled("Now:"); ImGui::SameLine(); ImGui::TextWrapped("%s", es_status());
+    bool rescue_on = cfg.net_rescue_ms > 0;
+    if (ImGui::Checkbox("Short wait rescue (next game start)", &rescue_on)) { cfg.net_rescue_ms = rescue_on ? 4 : 0; save_config(); }
+    if (rescue_on) {
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(120);
+        if (ImGui::SliderInt("ms##net_rescue", &cfg.net_rescue_ms, 1, 8, "%d", ImGuiSliderFlags_AlwaysClamp)) save_config();
+    }
+    hint("When a rival's input is a little late, the game freezes a whole frame (16.7 ms) to wait for it. With this on it "
+         "reads the network again for up to these ms first: an input that arrives in that time keeps the battle moving. "
+         "The wait comes out of the frame's idle time. Only your own PC changes. The log says per battle how many frames it saved.");
+    ImGui::TextDisabled("Now:"); ImGui::SameLine(); ImGui::TextWrapped("%s", nrs_status());
+    if (ImGui::Checkbox("Desync finder (testers, next game start)", &cfg.desync_finder)) save_config();
+    hint("With delay from ping on: every battle frame this PC reads the state of each unit (position, HP, action...) and "
+         "compares it with the rivals' overlays that have this on too. If both PCs stop seeing the same battle, the log says "
+         "the first frame that differed and the units on both PCs. Read only: nothing in the game changes. Also writes "
+         "DesyncLogs\\battle-*.csv (desync_finder_file=0 to stop it).");
+    ImGui::TextDisabled("Now:"); ImGui::SameLine(); ImGui::TextWrapped("%s", dsf_status());
+    bool ultra_on = cfg.net_delay_ultra_ms > 0;
+    if (ImGui::Checkbox("1 frame delay at very low ping (next game start)", &ultra_on)) { cfg.net_delay_ultra_ms = ultra_on ? 26 : 0; save_config(); }
+    hint("With delay from ping and short wait rescue on: when the delay is at 2 and the ping stays very low (26 ms by default, "
+         "net_delay_ultra_ms) for 15 s with no frozen frame, the delay goes to 1. It goes back to 2 as soon as the ping rises, frames "
+         "freeze or the rescue runs out of time twice in 10 s. LAN and same-city rivals only.");
     if (ImGui::Checkbox("Vsync off", &cfg.vsync_off)) { ov_set_vsync_off(cfg.vsync_off); save_config(); }
     hint("Each frame shows as soon as it is ready instead of waiting for the next screen refresh: less input lag, but the "
          "picture can tear. The game stays at 60 fps through the loader's limiter (config.ini FramerateLimit=True); "
          "with that limiter off this does nothing, because vsync is then what holds the game at 60.");
+    if (ImGui::Checkbox("Low latency present (next game start)", &cfg.low_latency)) save_config();
+    hint("With Vsync off: the game may keep up to 3 finished frames waiting to be shown; this keeps it to 1, so the frame "
+         "that reads your input reaches the screen sooner when the PC or GPU falls a little behind. Works on the vkd3d-proton "
+         "setup these game folders use. Only while Vsync off was on when the game started.");
+    ImGui::TextDisabled("Now:"); ImGui::SameLine(); ImGui::TextWrapped("%s", ll_status());
     section("Replays");
     if (ImGui::Checkbox("Send match replays to the card server", &cfg.upload_replays)) save_config();
     hint("Replays saved on this PC (Class Match G, your own Live Monitor) go to the card server of config.ini, so its Battle History "

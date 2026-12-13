@@ -5,6 +5,57 @@ section of the released version as the release notes.
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-13
+### Menu
+- **Shorter menu**: the long explanation under each option is now a small **(?)** next to it; the text shows when
+  the mouse is over the (?) or the option (or the option is selected with the keyboard / controller)
+### Display
+- **Low latency present (on by default; only with Vsync off at game start; About tab or `low_latency=0`).** The game
+  lets up to 3 finished frames wait to be shown; now it is 1, so the frame that read your input reaches the screen
+  sooner whenever the PC or GPU falls a little behind. On the vkd3d-proton setup of these game folders it sets
+  `VKD3D_SWAPCHAIN_LATENCY_FRAMES=1` before the game creates its swap chain (a value you set yourself is kept); on a
+  swap chain with a frame latency object it uses `SetMaximumFrameLatency(1)` and waits on that object after each
+  present (at most 17 ms; 3 timeouts in a row turn it off). The log says every 60 s how long Present takes.
+  Idea from ServerOmega's exvs2-client ("LowLatencyPresent"); own code.
+- **Late frame start (off by default; needs frame pacer; About tab or `late_frame_start=1`).** The loader waits for
+  the next 60 Hz tick before showing a frame, and the game reads the pad right after: input to screen was always a
+  whole frame (16.7 ms). Now the frame is shown as soon as it is ready and the same 60.000 Hz wait comes after it,
+  so the next frame reads the pad right before its work: input to screen = the frame's work (a few ms). If the
+  overlay's Present hook is ever missed it goes back to the old order by itself. The log says every 60 s how long
+  the work took. Idea from ServerOmega's exvs2-client ("LateFrameStart"); own code.
+### Online
+- **Catch-up** (`catch_up=1`, off by default; needs frame pacer and delay from ping): after a hitch on this PC it runs
+  a few frames behind and the rivals freeze on each of its inputs. It shows as more of the rivals' inputs in hand
+  than usual; then frames get shorter (up to 25%, `catch_up_pct`) until it is back in step, at most 12 frames in one
+  go (`catch_up_max`), and only while the next frames' inputs are already here (never predicts). It only starts after
+  a long frame on this PC itself (the rivals' own delay changes also bring more of their inputs in hand). Idea from
+  ServerOmega's exvs2-client StallCatchUp; own code.
+- **Desync finder** (testers, `desync_finder=1`, off by default; needs delay from ping): every battle frame the overlay
+  reads each unit's state (position, HP, action, speed...) and hashes it; overlays that both have it on compare their
+  hashes four times a second in their own small datagrams (the game never sees them). The first frame that differs goes
+  to the log with the units of both PCs. Also writes `DesyncLogs\battle-*.csv` (`desync_finder_file=0` to stop it).
+  Read only. Idea from ServerOmega's exvs2-client DesyncFinder; own code.
+- **Sub-frame sync (off by default; needs frame pacer and delay from ping; About tab or `net_subframe_sync=1`).**
+  This PC and the rivals' overlays time each other's battle frames through the bytes of the game's own pings that
+  the game never reads (a new v2 layout, only sent to a rival whose overlay says it reads it; older overlays keep
+  the v1 bytes and the agreed delay). Each side measures D = its battle clock when a ping arrives minus the sender's
+  clock when it left, and sends back the smallest D of the last 2 s; the clock offset is half the difference (the
+  trip cancels out). The pacer then runs up to 1% faster or slower (59.4-60.6 Hz) until the battle frames start
+  together, so neither PC waits on the other. The log says every 30 s how far apart the clocks were. Idea from
+  ServerOmega's exvs2-client ("SubFrameTimeSync"); own code.
+- **Short wait rescue (off by default; About tab or `net_rescue_ms=1..8`).** When a rival's input is a little late
+  the game freezes a whole frame (16.7 ms) and only reads the network again in the next one. Now the frame first
+  runs the game's own receive step again every ~0.25 ms for up to N ms; an input that arrives in that time keeps the
+  battle moving. The log says per battle (and every 30 s) how many frames were rescued, how many froze anyway and how
+  long the waits took. After 6 rescues in a row run out of time (the rival left, a load) it stops waiting until a
+  frame has all its inputs. Idea from ServerOmega's exvs2-client ("ShortWaitRescueMs"); own code.
+- **1 frame of delay at a very low ping (off by default; About tab or `net_delay_ultra_ms=26`).** Needs delay from
+  ping and the short wait rescue. At 2 frames, when the ping (p95, minus the frame the rival takes to answer) stays at
+  or under the limit, nothing froze and nothing changed the delay for 15 s, and no rescue timed out in the last 10 s,
+  the delay goes to 1. Back to 2 when the ping goes 4 ms above the limit, 2 rescues time out within 10 s, frames
+  freeze right after, or the ping asks for more; not again for 30 s, and not after leaving twice in a battle.
+  `net_delay_fixed=1` still means 2. Idea from ServerOmega's exvs2-client ("UltraLowDelayRttMs"); own code.
+
 ## [1.5.0] - 2026-12-10
 ### Online
 - **The delay now works in LAN / In Store battles** (EasyTier, Radmin). In those battles the game locks its own delay
