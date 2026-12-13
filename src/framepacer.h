@@ -18,6 +18,10 @@ bool fp_limiter_on(void);
 void fp_feed_in_hand(int frames);      // frames of the rivals' inputs already here at the start of a battle frame
 void fp_battle_over(void);             // outside a battle: no extra wait
 void fp_set_extra_us(int us);          // direct override of the extra wait (rollback / tests); < 0 = back to auto
+// sub-frame time sync (netping.cpp): signed nudge of the frame period, -167..+167 us (59.4..60.6 Hz); 0.25 s without
+// a feed -> 0
+void fp_feed_phase_us(int us);
+int fp_phase_us(void);                 // what applies now
 
 // late frame start: called right after the real Present returns (overlay.cpp's Present hooks)
 void fp_after_present(void);

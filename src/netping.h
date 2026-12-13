@@ -10,6 +10,7 @@ struct NetPingConfig {
     int fixed = 0;       // net_delay_fixed: > 0 = this delay for the whole online battle (2..12), nothing changes it
     bool agree = true;   // net_delay_agree: tell the rivals what delay this PC asks for and use the highest asked
     int jitter_pct = 100; // net_delay_jitter: % of the ping's spread ((p95 - p50) / 2) added to the margin, 0 = off
+    bool subframe = false; // net_subframe_sync: time the rivals' battle clocks through the pings, nudge the frame pacer
     int ultra_ms = 0;    // net_delay_ultra_ms: > 0 = may go 2 -> 1 while the ping (p95, minus the pong's frame) stays
                          // at or under this; needs the short wait rescue (np_set_rescue_probe) and net_delay_min <= 2
 };
@@ -34,4 +35,6 @@ int np_links(NpLink *out, int cap);
 // for the tests: the per-frame step on a PadSync holder, and the RTT the hooks measured so far
 void np_tick(void **holder);
 bool np_target(int *frames, double *p50, double *p90, int *peers);
+bool np_phase(double *theta_frames, int *peers);   // sub-frame sync: offset to the rivals (+ = ahead), last 0.25 s
+int np_phase_us(void);                              // the nudge it gives the pacer
 int np_apply_ex(uint8_t *iat_base, uint8_t *code_base, const NetPingConfig &c);   // imports of one module, code of another

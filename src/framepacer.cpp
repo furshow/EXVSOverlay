@@ -45,6 +45,9 @@ volatile LONG g_override = -1;    // fp_set_extra_us
 volatile LONG g_auto_us;          // time sync's extra wait (µs)
 double g_ema = -1;                // smoothed frames in hand
 volatile LONGLONG g_last_feed;    // last fp_feed_in_hand (no battle step for 0.25 s -> no extra wait)
+volatile LONG g_phase_us;         // sub-frame time sync's nudge (signed)
+volatile LONGLONG g_phase_t;      // last fp_feed_phase_us
+LONG g_nudged; double g_nudge_sum_us;
 // stats for the log
 LONG g_frames, g_late_frames, g_resyncs, g_slowed;
 double g_extra_sum_us;
@@ -126,10 +129,11 @@ void stats_report(LONGLONG now) {
     ov_log("frame pacer: last %.0f s: %ld frames, %ld late, %ld restarted; time sync slowed %ld frames (avg +%.0f us)",
            (now - g_stats_t0) / (double)g_freq.QuadPart, g_frames, g_late_frames, g_resyncs, g_slowed,
            g_slowed ? g_extra_sum_us / g_slowed : 0.0);
+    if (g_nudged) ov_log("sub-frame sync: nudged %ld frames, mean %+.0f us", g_nudged, g_nudge_sum_us / g_nudged);
     if (g_work_n) ov_log("late frame start: input to present = the frame's work: mean %.2f / max %.2f ms (with the wait before the Present: ~16.7)",
                          g_work_sum / g_work_n, g_work_max);
     g_frames = g_late_frames = g_resyncs = g_slowed = 0; g_extra_sum_us = 0; g_stats_t0 = now;
-    g_work_sum = g_work_max = 0; g_work_n = 0;
+    g_work_sum = g_work_max = 0; g_work_n = 0; g_nudged = 0; g_nudge_sum_us = 0;
 }
 }  // namespace
 
@@ -154,6 +158,15 @@ void fp_feed_in_hand(int frames) {
 }
 
 void fp_battle_over(void) { g_ema = -1; InterlockedExchange(&g_auto_us, 0); }
+
+void fp_feed_phase_us(int us) {
+    if (us > 167) us = 167; if (us < -167) us = -167;
+    g_phase_t = qpc(); InterlockedExchange(&g_phase_us, us);
+}
+int fp_phase_us(void) {
+    if (!g_phase_t || qpc() - g_phase_t > g_freq.QuadPart / 4) return 0;
+    return (int)g_phase_us;
+}
 
 static void pace(void);
 void fp_wait(void) {
@@ -188,9 +201,10 @@ static void pace(void) {
     if (!g_stats_t0) g_stats_t0 = now;
     if (now - g_stats_t0 >= g_freq.QuadPart * 60) stats_report(now);
     g_frames++;
-    const int extra = fp_extra_us();
+    const int extra = fp_extra_us(), nudge = fp_phase_us();
     if (extra > 0) { g_slowed++; g_extra_sum_us += extra; }
-    const LONGLONG period = g_period + (LONGLONG)extra * g_freq.QuadPart / 1000000;
+    if (nudge) { g_nudged++; g_nudge_sum_us += nudge; }
+    const LONGLONG period = g_period + (LONGLONG)(extra + nudge) * g_freq.QuadPart / 1000000;
     if (!g_next) { g_next = now + period; }
     else {
         g_next += period;

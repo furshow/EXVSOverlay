@@ -78,6 +78,19 @@ int main(int argc, char **argv) {
     fp_set_extra_us(-1);
     check(fp_extra_us() == 0, "override cleared");
 
+    // sub-frame sync nudge: -167 us -> 60.6 Hz, +167 us -> 59.4 Hz, stale (0.3 s) -> 60
+    fp_set_extra_us(0);
+    { double avg2, w2; int i;
+      fp_feed_phase_us(-500); check(fp_phase_us() == -167, "nudge clamped to -167 us");
+      fp_wait(); double t0 = now_ms(); for (i = 0; i < 120; i++) { fp_feed_phase_us(-167); fp_wait(); } avg2 = (now_ms() - t0) / 120;
+      printf("  nudge -167 us: avg %.4f ms\n", avg2);
+      check(fabs(avg2 - (1000.0 / 60 - 0.167)) < 0.03, "nudge -167 us: frames 16.50 ms (60.6 Hz)");
+      fp_wait(); t0 = now_ms(); for (i = 0; i < 120; i++) { fp_feed_phase_us(167); fp_wait(); } avg2 = (now_ms() - t0) / 120;
+      printf("  nudge +167 us: avg %.4f ms\n", avg2);
+      check(fabs(avg2 - (1000.0 / 60 + 0.167)) < 0.03, "nudge +167 us: frames 16.83 ms (59.4 Hz)");
+      Sleep(300); check(fp_phase_us() == 0, "no feed for 0.3 s: no nudge"); (void)w2; }
+    fp_set_extra_us(-1);
+
     // late frame start: fp_wait (the loader's wait, before the Present) returns at once; the wait is after the
     // "Present"; frames still start every 16.667 ms; input (frame start) to present (fp_wait) = the work only
     fp_set_late_start(true);

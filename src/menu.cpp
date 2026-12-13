@@ -75,6 +75,7 @@ struct Config {
     bool frame_pacer = false;      // 60.000 Hz deadline in place of bngrw.dll's limiter (applied at game start)
     bool time_sync = false;        // with frame_pacer + delay from ping: slow down a little while rivals' inputs run short
     bool late_frame_start = false; // with frame_pacer: the 60 Hz wait after the Present, not before (applied at game start)
+    bool net_subframe_sync = false; // with frame_pacer + delay from ping: line the battle clocks up with the rivals' (game start)
     bool net_early_send = false;   // send the newest battle input right after the game writes it (applied at game start)
     bool vsync_off = false;        // Present with sync interval 0 (live; only with the loader's 60 fps limiter on)
     bool low_latency = true;       // swap chain frame latency 1 while vsync is off (applied at game start)
@@ -148,6 +149,7 @@ static void save_config(void) {
     ini_set("frame_pacer", "%.0f", cfg.frame_pacer);
     ini_set("time_sync", "%.0f", cfg.time_sync);
     ini_set("late_frame_start", "%.0f", cfg.late_frame_start);
+    ini_set("net_subframe_sync", "%.0f", cfg.net_subframe_sync);
     ini_set("frame_meter", "%.0f", cfg.fd_meter);
     ini_set("skeleton_view", "%.0f", cfg.fd_bones);
     ini_set("hurtboxes", "%.0f", cfg.fd_hurt);
@@ -231,6 +233,7 @@ void menu_load_config(void) {
     ini_get_bool("frame_pacer", &cfg.frame_pacer);
     ini_get_bool("time_sync", &cfg.time_sync);
     ini_get_bool("late_frame_start", &cfg.late_frame_start);
+    ini_get_bool("net_subframe_sync", &cfg.net_subframe_sync);
     ini_get_bool("frame_meter", &cfg.fd_meter);
     ini_get_bool("skeleton_view", &cfg.fd_bones);
     ini_get_bool("hurtboxes", &cfg.fd_hurt);
@@ -1727,6 +1730,10 @@ static void tab_about(void) {
          "frame (16.7 ms) to reach the screen. With this the frame is shown as soon as it is ready and the wait comes after it, "
          "so the next frame reads your input right before its work: input to screen = the frame's work only (a few ms). Best with "
          "Vsync off. The log says every 60 s how long that work took.");
+    if (ImGui::Checkbox("Sub-frame sync (next game start)", &cfg.net_subframe_sync)) save_config();
+    hint("With frame pacer and delay from ping on: this PC and the rivals' overlays time each other's battle frames through the pings "
+         "the game already sends, and the pacer runs a little faster or slower (59.4 to 60.6 fps) until both start their frames at "
+         "the same moment, so neither waits for the other's inputs. Rivals need this overlay version with it on too; without it nothing changes.");
     ImGui::TextDisabled("Now:"); ImGui::SameLine(); ImGui::TextWrapped("%s", fp_status());
     if (ImGui::Checkbox("Early input send (next game start)", &cfg.net_early_send)) save_config();
     hint("Sends your newest input to the other PCs as soon as the game writes it, instead of with the next network update "

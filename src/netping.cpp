@@ -44,6 +44,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <algorithm>
+#include <math.h>
 #include "netping.h"
 #include "netreport.h"
 #include "netdelay.h"
@@ -69,6 +70,9 @@ struct Sample { LONGLONG t, sent; float ms; };   // answer time, request time
 struct Peer {
     uint32_t ip; uint16_t port; bool used; LONGLONG last_seen, last_input;
     int want; LONGLONG want_t;   // the delay this rival's overlay asks for (agreed delay), when it last said so
+    bool v2;                     // its overlay reads the v2 ping bytes (sub-frame sync)
+    struct Ph { LONGLONG t; float d; } ph[64]; int ph_next;   // D = our battle clock at arrival - its clock at sending
+    float peer_d; LONGLONG peer_d_t;                          // the D it measures towards us (its min of 2 s)
     Req req[kReq]; int req_next;
     Sample s[kSamples]; int s_next, s_n;
 };
@@ -105,14 +109,66 @@ Peer *peer_of(const sockaddr *a, bool create, LONGLONG now) {
 // 17..23 of a ping are never read by the game: it sends whatever was on its stack there (captures show random values,
 // even different in a request and its answer), so a rival without this overlay ignores them like it always did.
 //   +17 'X' +18 'D' +19 version 1 +20 delay asked (2..12) +21 flags (bit 0: fixed delay) +22 0 +23 checksum
+// v1 flags bit 1: "this overlay reads v2". To a rival that said so (or sent v2) the pings carry v2 (sub-frame time
+// sync, net_subframe_sync=1; an old overlay checks +18 'D' and ignores it):
+//   +17 'X' +18 2 +19 delay asked (bits 0-3) | fixed (bit 4) +20 battle frame (low 8 bits) +21 how far into that frame
+//   (1/256) +22 the D this PC measures towards the receiver (signed, 1/16 frame; -128 = none) +23 checksum
+// D = receiver's battle clock at arrival - sender's at sending = clock offset + one-way trip. Both ways known, the
+// offset is (D_ours - D_theirs) / 2: the trip cancels, no round trip needed.
 volatile LONG g_want, g_want_fixed;   // what this PC asks for (0 = nothing yet)
+bool g_sub;                           // net_subframe_sync
+CRITICAL_SECTION g_clk_cs; uint32_t g_clk_frame; LONGLONG g_clk_t; bool g_clk_ok;   // battle clock (np_tick)
+bool battle_clock(LONGLONG now, double *c) {   // battle frame + fraction since it started (< 1: frozen = behind)
+    EnterCriticalSection(&g_clk_cs);
+    const bool ok = g_clk_ok; const uint32_t f = g_clk_frame; const LONGLONG t = g_clk_t;
+    LeaveCriticalSection(&g_clk_cs);
+    if (!ok) return false;
+    double frac = (now - t) * 60.0 / (double)g_freq.QuadPart;
+    if (frac > 0.999) frac = 0.999; if (frac < 0) frac = 0;
+    *c = f + frac;
+    return true;
+}
+uint8_t sum2(const uint8_t *c) { uint8_t x = 0x5A; for (int i = 17; i < 23; i++) x = (uint8_t)((x ^ c[i]) * 29 + 11); return x; }
+float min_d(const Peer::Ph *ph, LONGLONG now, int *n) {   // min D over the last 2 s (the fastest trip), 1e9 = too few
+    float m = 1e9f; int k = 0;
+    for (int i = 0; i < 64; i++) { const Peer::Ph &h = ph[i]; if (h.t && now - h.t <= g_freq.QuadPart * 2) { k++; if (h.d < m) m = h.d; } }
+    if (n) *n = k;
+    return k >= 5 ? m : 1e9f;
+}
 uint8_t want_sum(const uint8_t *c) { uint8_t x = 0xA5; for (int i = 17; i < 23; i++) x = (uint8_t)((x ^ c[i]) * 31 + 7); return x; }
 void put_want(uint8_t *c, int want, bool fixed) {
-    c[17] = 'X'; c[18] = 'D'; c[19] = 1; c[20] = (uint8_t)want; c[21] = fixed ? 1 : 0; c[22] = 0; c[23] = want_sum(c);
+    c[17] = 'X'; c[18] = 'D'; c[19] = 1; c[20] = (uint8_t)want; c[21] = (fixed ? 1 : 0) | (g_sub ? 2 : 0); c[22] = 0; c[23] = want_sum(c);
+}
+// v2 (the clock is read here, at sending)
+bool put_v2(uint8_t *c, int want, bool fixed, const Peer::Ph *ph, LONGLONG now) {
+    double clk;
+    if (!battle_clock(now, &clk)) return false;
+    const uint32_t f = (uint32_t)clk;
+    const float md = min_d(ph, now, nullptr);
+    int dq = md > 1e8f ? -128 : (int)(md * 16 + (md >= 0 ? 0.5f : -0.5f));
+    if (dq != -128) { if (dq > 127) dq = 127; if (dq < -127) dq = -127; }
+    c[17] = 'X'; c[18] = 2; c[19] = (uint8_t)((want & 15) | (fixed ? 16 : 0)); c[20] = (uint8_t)f;
+    c[21] = (uint8_t)((clk - f) * 256); c[22] = (uint8_t)(int8_t)dq; c[23] = sum2(c);
+    return true;
 }
 int get_want(const uint8_t *c) {   // 0 = none
+    if (c[17] == 'X' && c[18] == 2 && c[23] == sum2(c)) return c[19] & 15;
     if (c[17] != 'X' || c[18] != 'D' || c[19] != 1 || c[22] != 0 || c[23] != want_sum(c)) return 0;
     return c[20] >= 1 && c[20] <= 15 ? c[20] : 0;
+}
+// a received ping: v2 -> a D sample and the D the rival reports; v1 with bit 1 -> it reads v2
+void got_ping_bytes(Peer &p, const uint8_t *c, LONGLONG now) {
+    if (c[17] != 'X') return;
+    if (c[18] == 'D' && c[19] == 1 && c[22] == 0 && c[23] == want_sum(c)) { if (c[21] & 2) p.v2 = true; return; }
+    if (c[18] != 2 || c[23] != sum2(c)) return;
+    p.v2 = true;
+    if (c[22] != 0x80) { p.peer_d = (int8_t)c[22] / 16.0f; p.peer_d_t = now; }
+    double clk;
+    if (!battle_clock(now, &clk)) return;
+    const double theirs = c[20] + c[21] / 256.0;
+    double d = fmod(clk, 256.0) - theirs;          // their 8 frame bits: unwrap to -128..128
+    while (d > 128) d -= 256; while (d < -128) d += 256;
+    Peer::Ph &h = p.ph[p.ph_next]; p.ph_next = (p.ph_next + 1) % 64; h.t = now; h.d = (float)d;
 }
 
 // one datagram, either way: pings timed, battle inputs mark the peer
@@ -125,7 +181,7 @@ void scan(Peer &p, bool out, const uint8_t *d, int n, LONGLONG now) {
         if (c[0] != 0xC1 || c[1] != 5) continue;
         const uint64_t counter = rd64(c + 8);
         const bool request = c[16] != 0;
-        if (!out) { const int w = get_want(c); if (w) { p.want = w; p.want_t = now; } }
+        if (!out) { const int w = get_want(c); if (w) { p.want = w; p.want_t = now; } if (g_sub) got_ping_bytes(p, c, now); }
         if (out && request) {   // our ping; only timed while battle inputs flow (see the top)
             if (!p.last_input || now - p.last_input > g_freq.QuadPart) continue;
             Req &r = p.req[p.req_next]; p.req_next = (p.req_next + 1) % kReq;
@@ -146,20 +202,28 @@ int WSAAPI hook_sendto(SOCKET s, const char *buf, int len, int flags, const sock
     if (len > 0) {
         LONGLONG now = qpc();
         bool rival = false;   // a battle rival (inputs in the last 3 s): only its pings carry the ask, never the Live Monitor's
+        static thread_local Peer::Ph pc[64]; bool v2 = false;   // the peer's D samples, for put_v2 outside the lock
         EnterCriticalSection(&g_cs);
         if (Peer *p = peer_of(to, true, now)) {
             scan(*p, true, (const uint8_t *)buf, len, now);
             rival = p->last_input && now - p->last_input <= g_freq.QuadPart * 3;
+            v2 = g_sub && rival && p->v2;
+            if (v2) memcpy(pc, p->ph, sizeof(pc));
         }
         LeaveCriticalSection(&g_cs);
         const int want = g_want;
-        if (g_cfg.agree && rival && want > 0 && len <= 1500) {   // say what delay this PC asks for in every ping (see put_want)
+        if (rival && (v2 || (g_cfg.agree && want > 0) || g_sub) && len <= 1500) {   // our bytes in every ping (see put_want / put_v2)
             const uint8_t *d = (const uint8_t *)buf;
             uint8_t out[1500]; bool any = false;
             for (int off = 0, sz; off < len; off += sz) {
                 sz = chunk_size(d + off, len - off);
                 if (sz <= 0 || off + sz > len) { any = false; break; }
-                if (d[off] == 0xC1 && d[off + 1] == 5) { if (!any) memcpy(out, buf, len); any = true; put_want(out + off, want, g_want_fixed != 0); }
+                if (d[off] == 0xC1 && d[off + 1] == 5) {
+                    if (!any) memcpy(out, buf, len);
+                    any = true;
+                    const int w = g_cfg.agree ? want : 0;
+                    if (!v2 || !put_v2(out + off, w, g_want_fixed != 0, pc, now)) put_want(out + off, w, g_want_fixed != 0);
+                }
             }
             if (any) return real_sendto(s, (const char *)out, len, flags, to, tolen);
         }
@@ -209,7 +273,9 @@ bool g_ultra; LONGLONG g_ultra_left; int g_ultra_enters, g_ultra_leaves;
 int (*g_rescue_to)(long long);
 // what happened, for the log every 30 s of a battle: ticks, frozen ticks (battle frame didn't move), delay range,
 // the game's ramp moves
-struct Window { LONGLONG t0; uint32_t ticks, frozen, lo, hi; int up, down; } g_win;
+struct Window { LONGLONG t0; uint32_t ticks, frozen, lo, hi; int up, down; int ph_n; double ph_sum, ph_max; } g_win;
+// sub-frame time sync: offset to the rivals (frames, + = this PC ahead), the nudge fed to the pacer
+double g_theta; int g_theta_peers; int g_nudge_us; LONGLONG g_phase_t;
 uint32_t g_last_frame;
 int g_rivals;   // rival PCs in the battle by the game's own PadSync (its peer count - 1)
 void win_reset(LONGLONG now, uint32_t delay) { g_win = Window{}; g_win.t0 = now; g_win.lo = g_win.hi = delay; }
@@ -218,6 +284,9 @@ void win_report(const char *why) {
     ov_log("net delay %s: %.0f s, delay %u..%u, %u of %u frames frozen (%.1f%%), game ramp +%d / -%d, ping p50 %.0f / p90 %.0f ms (asks %d), rival PCs %d, timed %d",
            why, g_win.ticks / 60.0, g_win.lo, g_win.hi, g_win.frozen, g_win.ticks, 100.0 * g_win.frozen / g_win.ticks,
            g_win.up, g_win.down, g_have ? g_p50 : 0.0, g_have ? g_p90 : 0.0, g_have ? g_target : 0, g_rivals, g_have ? g_peers_n : 0);
+    if (g_win.ph_n)
+        ov_log("sub-frame sync %s: clock offset to the rivals mean %+.2f ms, largest %.2f ms (+ = this PC ahead), %d readings",
+               why, g_win.ph_sum / g_win.ph_n * 16.667, g_win.ph_max * 16.667, g_win.ph_n);
 }
 
 uint8_t *alloc_exec_near(uint8_t *near_) {
@@ -396,6 +465,8 @@ void np_tick(void **holder) {
         g_pad = pad; g_t0 = 0; g_ceded = false; g_last_raise = g_above_since = g_last_target_t = 0; g_have = false;
         g_last_frozen = g_last_change = g_lowered_at = g_last_up = 0; g_floor = g_lowered_from = g_frozen_after_lower = 0;
         g_ultra = false; g_ultra_left = 0; g_ultra_enters = g_ultra_leaves = 0;
+        g_theta = 0; g_theta_peers = 0; g_nudge_us = 0; g_phase_t = 0;
+        if (g_sub) { EnterCriticalSection(&g_clk_cs); g_clk_ok = false; LeaveCriticalSection(&g_clk_cs); }
         g_last_delay = delay; g_start_delay = (int)delay; g_last_frame = frame;
         g_own = g_peer_want = g_peer_n = 0; g_two_since = 0; g_reported = false;
         InterlockedExchange(&g_want, g_cfg.fixed); InterlockedExchange(&g_want_fixed, g_cfg.fixed ? 1 : 0);
@@ -411,6 +482,9 @@ void np_tick(void **holder) {
         win_reset(now, delay);
     }
     g_win.ticks++;
+    if (g_sub && (frame != g_last_frame || !g_clk_ok)) {   // battle clock: this frame started now
+        EnterCriticalSection(&g_clk_cs); g_clk_frame = frame; g_clk_t = now; g_clk_ok = true; LeaveCriticalSection(&g_clk_cs);
+    }
     if (frame == g_last_frame) {
         g_win.frozen++; g_last_frozen = now;
         if (g_lowered_at && now - g_lowered_at < g_freq.QuadPart * 10 && ++g_frozen_after_lower == 4 && g_floor < g_lowered_from) {
@@ -432,6 +506,30 @@ void np_tick(void **holder) {
         g_reported = true;
         NrItem it[kPeers]; const int k = battle_rtt(it, kPeers, now);
         if (k) g_report(it, k);
+    }
+    if (g_sub) {   // sub-frame time sync: every 0.25 s the offset to the rivals; the pacer gets the nudge every frame
+        if (now - g_phase_t >= g_freq.QuadPart / 4) {
+            g_phase_t = now;
+            double sum = 0; int n = 0;
+            EnterCriticalSection(&g_cs);
+            for (Peer &p : g_peers) {
+                if (!p.used || !p.v2 || !p.last_input || now - p.last_input > g_freq.QuadPart * 3 ||
+                    !p.peer_d_t || now - p.peer_d_t > g_freq.QuadPart) continue;
+                const float md = min_d(p.ph, now, nullptr);
+                if (md > 1e8f) continue;
+                sum += (md - p.peer_d) / 2.0; n++;
+            }
+            LeaveCriticalSection(&g_cs);
+            g_theta_peers = n;
+            if (n) {
+                g_theta = sum / n;
+                // + = ahead: longer frames. ~2 s to close the gap, both PCs do it; inside 0.5 ms nothing
+                const double us = fabs(g_theta) < 0.03 ? 0 : g_theta * 16667.0 / 120.0;
+                g_nudge_us = (int)(us > 167 ? 167 : us < -167 ? -167 : us);
+                g_win.ph_n++; g_win.ph_sum += g_theta; if (fabs(g_theta) > g_win.ph_max) g_win.ph_max = fabs(g_theta);
+            } else g_nudge_us = 0;
+        }
+        fp_feed_phase_us(g_nudge_us);
     }
     // pad+0xC4 is NOT a freeze: the battle setup (0x86B6F1..0x86B712 -> 0x32FAB0) sets it once per battle when the mode
     // flag [[battle+0x5E8]+0x528] is 1 (LAN / In Store, what EasyTier and Radmin players use) and it only blocks the
@@ -581,7 +679,9 @@ int np_apply_ex(uint8_t *iat_base, uint8_t *base, const NetPingConfig &in) {
     g_in_hand_ok = kDecHas + 27 <= image && memcmp(base + kDecPeer, kDecPeerOrig, 4) == 0 &&
                    memcmp(base + kDecHas, kDecHasOrig, 27) == 0;
     InitializeCriticalSection(&g_cs);
+    InitializeCriticalSection(&g_clk_cs);
     QueryPerformanceFrequency(&g_freq);
+    g_sub = g_cfg.subframe;
     bool s_ok = ov_patch_iat(iat_base, 20, "sendto", (void *)hook_sendto, (void **)&real_sendto);
     bool r_ok = s_ok && ov_patch_iat(iat_base, 17, "recvfrom", (void *)hook_recvfrom, (void **)&real_recvfrom);
     if (!r_ok) {
@@ -605,3 +705,5 @@ int np_apply_ex(uint8_t *iat_base, uint8_t *base, const NetPingConfig &in) {
 }
 
 const char *np_status(void) { return g_status; }
+bool np_phase(double *theta_frames, int *peers) { *theta_frames = g_theta; *peers = g_theta_peers; return g_theta_peers > 0; }
+int np_phase_us(void) { return g_nudge_us; }

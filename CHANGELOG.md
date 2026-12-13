@@ -19,6 +19,14 @@ section of the released version as the release notes.
   overlay's Present hook is ever missed it goes back to the old order by itself. The log says every 60 s how long
   the work took. Idea from ServerOmega's exvs2-client ("LateFrameStart"); own code.
 ### Online
+- **Sub-frame sync (off by default; needs frame pacer and delay from ping; About tab or `net_subframe_sync=1`).**
+  This PC and the rivals' overlays time each other's battle frames through the bytes of the game's own pings that
+  the game never reads (a new v2 layout, only sent to a rival whose overlay says it reads it; older overlays keep
+  the v1 bytes and the agreed delay). Each side measures D = its battle clock when a ping arrives minus the sender's
+  clock when it left, and sends back the smallest D of the last 2 s; the clock offset is half the difference (the
+  trip cancels out). The pacer then runs up to 1% faster or slower (59.4-60.6 Hz) until the battle frames start
+  together, so neither PC waits on the other. The log says every 30 s how far apart the clocks were. Idea from
+  ServerOmega's exvs2-client ("SubFrameTimeSync"); own code.
 - **Short wait rescue (off by default; About tab or `net_rescue_ms=1..8`).** When a rival's input is a little late
   the game freezes a whole frame (16.7 ms) and only reads the network again in the next one. Now the frame first
   runs the game's own receive step again every ~0.25 ms for up to N ms; an input that arrives in that time keeps the

@@ -735,6 +735,8 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
             np.agree = GetPrivateProfileIntA("Overlay", "net_delay_agree", 1, ini) != 0;   // tell the rivals, use the highest asked
             np.jitter_pct = (int)GetPrivateProfileIntA("Overlay", "net_delay_jitter", np.jitter_pct, ini);   // % of the ping spread in the margin
             np.ultra_ms = (int)GetPrivateProfileIntA("Overlay", "net_delay_ultra_ms", 0, ini);   // > 0: delay 1 at a steady low ping
+            np.subframe = GetPrivateProfileIntA("Overlay", "net_subframe_sync", 0, ini) != 0 &&   // rivals' clocks through the pings
+                          GetPrivateProfileIntA("Overlay", "frame_pacer", 0, ini) != 0;            // (the nudge needs the pacer)
             if (fixed > 0) { np.enabled = true; np.fixed = fixed; }
             nr_set_enabled(GetPrivateProfileIntA("Overlay", "net_report", 1, ini) != 0);   // path ping to the card server
             np_set_report(nr_send);

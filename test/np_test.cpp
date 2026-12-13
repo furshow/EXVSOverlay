@@ -57,7 +57,8 @@ int main(int argc, char **argv) {
     check(np_apply_ex((uint8_t *)GetModuleHandleW(NULL), exe, off) == ND_OFF && memcmp(site0, exe + 0xDD5E03, 5) == 0, "disabled: nothing hooked");
     const bool fixed = argc > 2 && strcmp(argv[2], "fixed") == 0;   // np_test.exe <exe> fixed: the fixed-delay mode
     const bool ultra = argc > 2 && strcmp(argv[2], "ultra") == 0;   // np_test.exe <exe> ultra: delay 1 (~45 s)
-    NetPingConfig c; c.enabled = true; c.max = 6; c.extra_ms = 8; if (fixed) c.fixed = 7; if (ultra) c.ultra_ms = 26;
+    const bool phase = argc > 2 && strcmp(argv[2], "phase") == 0;   // np_test.exe <exe> phase: sub-frame sync (~15 s)
+    NetPingConfig c; c.enabled = true; c.max = 6; c.extra_ms = 8; if (fixed) c.fixed = 7; if (ultra) c.ultra_ms = 26; if (phase) c.subframe = true;
     check(np_apply_ex((uint8_t *)GetModuleHandleW(NULL), exe, c) == ND_ON, "applies on this exe");
     uint8_t *site = exe + 0xDD5E03;
     uint8_t *stub = site + 5 + *(int32_t *)(site + 1);
@@ -109,6 +110,59 @@ int main(int argc, char **argv) {
         for (int i = 0; i < 5; i++) { frame++; step((void **)&holder); }
         check(u32(off1, 4) == 4, "fixed: offline (no rival PC) not touched");
         printf("status: %s\n", np_status());
+        printf("%s\n", bad ? "FAILED" : "ALL PASS");
+        return bad;
+    }
+    if (phase) {   // the rival's overlay is played by socket b through ws2_32's own sendto / recvfrom (not hooked)
+        HMODULE ws = GetModuleHandleA("ws2_32.dll");
+        auto raw_send = (int (WSAAPI *)(SOCKET, const char *, int, int, const sockaddr *, int))GetProcAddress(ws, "sendto");
+        auto raw_recv = (int (WSAAPI *)(SOCKET, char *, int, int, sockaddr *, int *))GetProcAddress(ws, "recvfrom");
+        static FakePad pp; pp = pad; u32(pp, 4) = 3; holder = &pp;
+        LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
+        auto qnow = []() { LARGE_INTEGER t; QueryPerformanceCounter(&t); return t.QuadPart; };
+        LONGLONG t_frame = qnow();
+        auto our_clock = [&](LONGLONG t) { double fr = (t - t_frame) * 60.0 / fq.QuadPart; if (fr > 0.999) fr = 0.999; return frame + fr; };
+        uint8_t last_out[64] = {}; int sent_v1_cap = 0, sent_v2 = 0;
+        // one frame: our step, a ping a -> b (hooked: our bytes), b answers with the rival's bytes from a clock `lag` frames behind ours
+        auto frame_go = [&](double lag, int mode /* 0 old overlay, 1 v1 + reads v2, 2 v2 */, double their_d) {
+            frame++; step((void **)&holder); t_frame = qnow();
+            uint8_t d[64]; static uint64_t kk = 1000; kk++;
+            int n = input(d, (uint32_t)kk); n += ping(d + n, kk, true);
+            sendto(a, (const char *)d, n, 0, (sockaddr *)&sb, sizeof(sb));
+            char rx[256]; sockaddr_in from; int fl = sizeof(from);
+            int r = raw_recv(b, rx, sizeof(rx), 0, (sockaddr *)&from, &fl);
+            if (r >= 52) { memcpy(last_out, rx + 28, 24); if (last_out[18] == 'D' && (last_out[21] & 2)) sent_v1_cap++; if (last_out[18] == 2) sent_v2++; }
+            uint8_t o[24]; ping(o, kk, false);
+            if (mode == 1) { o[17] = 'X'; o[18] = 'D'; o[19] = 1; o[20] = 3; o[21] = 2; o[22] = 0; uint8_t x = 0xA5; for (int i = 17; i < 23; i++) x = (uint8_t)((x ^ o[i]) * 31 + 7); o[23] = x; }
+            if (mode == 2) {
+                const double rc = our_clock(qnow()) - lag; const uint32_t f = (uint32_t)rc;
+                o[17] = 'X'; o[18] = 2; o[19] = 3; o[20] = (uint8_t)f; o[21] = (uint8_t)((rc - f) * 256); o[22] = (uint8_t)(int8_t)(int)(their_d * 16);
+                uint8_t x = 0x5A; for (int i = 17; i < 23; i++) x = (uint8_t)((x ^ o[i]) * 29 + 11); o[23] = x;
+            }
+            raw_send(b, (const char *)o, 24, 0, (sockaddr *)&sa, sizeof(sa));
+            fl = sizeof(from); recvfrom(a, rx, sizeof(rx), 0, (sockaddr *)&from, &fl);   // hooked: reads the rival's bytes
+            while ((qnow() - t_frame) * 1000.0 / fq.QuadPart < 16.0) YieldProcessor();
+        };
+        for (int i = 0; i < 30; i++) frame_go(0, 0, 0);
+        double th; int np_ = 0;
+        check(last_out[17] == 'X' && last_out[18] == 'D' && sent_v1_cap > 20, "old-overlay rival: our pings stay v1 (and say we read v2)");
+        check(!np_phase(&th, &np_), "old-overlay rival: no clock offset");
+        for (int i = 0; i < 10; i++) frame_go(0, 1, 0);
+        sent_v2 = 0;
+        for (int i = 0; i < 150; i++) frame_go(0.5, 2, -0.5);   // rival half a frame behind: it measures D = -0.5 + trip
+        const int dq = (int8_t)last_out[22];
+        printf("  our v2 ping: frame byte %u (ours %u), D sent %d/16 frame\n", last_out[20], (uint8_t)frame, dq);
+        check(sent_v2 > 100 && last_out[18] == 2, "rival reads v2: our pings are v2");
+        check(dq >= 6 && dq <= 10, "the D we report is ~+0.5 frame (8/16): its clock was half a frame behind ours");
+        check(np_phase(&th, &np_) && np_ == 1 && th > 0.42 && th < 0.58, "offset to the rival ~ +0.5 frame (this PC ahead)");
+        printf("  offset %+.3f frames, nudge %+d us\n", th, np_phase_us());
+        check(np_phase_us() > 55 && np_phase_us() < 80, "nudge: ~+69 us a frame (longer frames, ~2 s to close)");
+        for (int i = 0; i < 150; i++) frame_go(-0.5, 2, 0.5);
+        check(np_phase(&th, &np_) && th < -0.42 && th > -0.58 && np_phase_us() < -55, "rival half a frame ahead: offset -0.5, shorter frames");
+        for (int i = 0; i < 150; i++) frame_go(3.0, 2, -3.0);
+        check(np_phase_us() == 167, "3 frames apart: nudge capped at +167 us (59.4 Hz)");
+        for (int i = 0; i < 150; i++) frame_go(0.01, 2, -0.01);
+        check(np_phase_us() == 0, "0.01 frame apart: inside the dead band, no nudge");
         printf("%s\n", bad ? "FAILED" : "ALL PASS");
         return bad;
     }
