@@ -752,6 +752,9 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
             fp.time_sync = fp.enabled && np.enabled && GetPrivateProfileIntA("Overlay", "time_sync", 0, ini) != 0;
             fp.max_us = (int)GetPrivateProfileIntA("Overlay", "time_sync_max_us", fp.max_us, ini);
             fp.late_start = fp.enabled && GetPrivateProfileIntA("Overlay", "late_frame_start", 0, ini) != 0;   // wait after the Present
+            fp.catch_up = fp.enabled && np.enabled && GetPrivateProfileIntA("Overlay", "catch_up", 0, ini) != 0;   // behind: shorter frames
+            fp.catch_up_pct = (int)GetPrivateProfileIntA("Overlay", "catch_up_pct", fp.catch_up_pct, ini);
+            fp.catch_up_max = (int)GetPrivateProfileIntA("Overlay", "catch_up_max", fp.catch_up_max, ini);
             fp_apply(fp);
             es_apply((uint8_t *)GetModuleHandleW(NULL), GetPrivateProfileIntA("Overlay", "net_early_send", 0, ini) != 0);   // newest input sent in the same frame
             if (nrs_apply((uint8_t *)GetModuleHandleW(NULL), (int)GetPrivateProfileIntA("Overlay", "net_rescue_ms", 0, ini)) == 1)   // late input: read the network again before freezing

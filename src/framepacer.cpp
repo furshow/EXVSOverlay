@@ -11,6 +11,13 @@
 //    step in netping.cpp: frames of every rival's inputs already here, the same check PadDelayDec 0x32F490 makes),
 //    this PC is ahead: each frame waits a little longer (smoothed, at most time_sync_max_us, 1 ms) instead of a whole
 //    frozen frame later. Never shorter than 1/60 s. Rollback can feed its own measure later (fp_set_extra_us).
+//  - Catch-up (catch_up=1): after a hitch on this PC (disk, shaders, antivirus) it runs a few frames behind the rivals;
+//    lockstep then makes THEM wait for each of its inputs just in time, and every bit of jitter freezes their game.
+//    Behind shows as more of the rivals' inputs in hand at the start of a battle frame than this PC usually has (the
+//    usual = the low 20% of the last 10 s, so ping and delay need no formula; a delay change starts it again).
+//    1.5 frames above it for 0.25 s: frames get shorter (in proportion, at most catch_up_pct, 25% = 12.5 ms) until it
+//    is under 0.5 again, at most catch_up_max frames won in one go (then 5 s pause). A frame is only shortened while
+//    the inputs of the next 2 frames are already here: it never predicts and never makes this PC freeze.
 //  - Late frame start (late_frame_start=1): the loader waits BEFORE the Present (its hook: wait, then the real
 //    Present), and the game reads the pad as soon as that returns, so a frame's input reaches the Present a whole
 //    period (16.7 ms) later, whatever the frame's work. Here fp_wait (the loader's wait) returns at once and the same
@@ -48,6 +55,13 @@ volatile LONGLONG g_last_feed;    // last fp_feed_in_hand (no battle step for 0.
 volatile LONG g_phase_us;         // sub-frame time sync's nudge (signed)
 volatile LONGLONG g_phase_t;      // last fp_feed_phase_us
 LONG g_nudged; double g_nudge_sum_us;
+// catch-up (fp_feed_hand on the battle thread; pace on the Present thread)
+struct Hand { uint8_t ring[600]; int head, n; int cnt[64]; int delay; double ema; LONGLONG above_since, pause_until; bool on; int raw; } g_hand;
+volatile LONG g_catch_us;          // shortening for the next frames (us)
+volatile LONGLONG g_catch_t;       // last fp_feed_hand
+volatile LONG g_catch_stop;        // pace: this go reached catch_up_max
+double g_won_us; LONG g_episodes; double g_won_total_us;   // pace thread
+LONG g_catch_frames; double g_catch_sum_us;                // stats for the log
 // stats for the log
 LONG g_frames, g_late_frames, g_resyncs, g_slowed;
 double g_extra_sum_us;
@@ -130,6 +144,8 @@ void stats_report(LONGLONG now) {
            (now - g_stats_t0) / (double)g_freq.QuadPart, g_frames, g_late_frames, g_resyncs, g_slowed,
            g_slowed ? g_extra_sum_us / g_slowed : 0.0);
     if (g_nudged) ov_log("sub-frame sync: nudged %ld frames, mean %+.0f us", g_nudged, g_nudge_sum_us / g_nudged);
+    if (g_catch_frames) ov_log("catch-up: %ld shorter frames (mean -%.0f us), %.1f frames won back", g_catch_frames, g_catch_sum_us / g_catch_frames, g_catch_sum_us / 16667.0);
+    g_catch_frames = 0; g_catch_sum_us = 0;
     if (g_work_n) ov_log("late frame start: input to present = the frame's work: mean %.2f / max %.2f ms (with the wait before the Present: ~16.7)",
                          g_work_sum / g_work_n, g_work_max);
     g_frames = g_late_frames = g_resyncs = g_slowed = 0; g_extra_sum_us = 0; g_stats_t0 = now;
@@ -157,7 +173,56 @@ void fp_feed_in_hand(int frames) {
     InterlockedExchange(&g_auto_us, us > g_cfg.max_us ? g_cfg.max_us : us);
 }
 
-void fp_battle_over(void) { g_ema = -1; InterlockedExchange(&g_auto_us, 0); }
+void fp_battle_over(void) { g_ema = -1; InterlockedExchange(&g_auto_us, 0); InterlockedExchange(&g_catch_us, 0); }
+
+// catch-up (battle thread)
+static void hand_reset(int delay) { memset(&g_hand, 0, sizeof(g_hand)); g_hand.delay = delay; g_hand.ema = -1; }
+void fp_feed_hand(int in_hand, int delay) {
+    if (!g_cfg.catch_up || in_hand < 0) return;
+    const LONGLONG now = qpc();
+    Hand &h = g_hand;
+    if (delay != h.delay || !g_catch_t || now - g_catch_t > g_freq.QuadPart / 2) hand_reset(delay);   // delay moved / new battle
+    g_catch_t = now;
+    const int v = in_hand > 63 ? 63 : in_hand;
+    if (h.n == 600) h.cnt[h.ring[h.head]]--; else h.n++;
+    h.ring[h.head] = (uint8_t)v; h.cnt[v]++; h.head = (h.head + 1) % 600;
+    h.raw = v;
+    if (h.ema < 0) h.ema = v;
+    h.ema += (v - h.ema) * 0.1;
+    int us = 0;
+    if (h.n >= 300) {   // 5 s of this delay
+        int base = 0;
+        for (int k = 0, acc = 0; k < 64; k++) { acc += h.cnt[k]; if (acc * 5 >= h.n) { base = k; break; } }   // low 20%
+        // smoothed to start (one late packet is not "behind"), the frame's own value as soon as it is lower: what
+        // was won back shows at once (the smoothed one lags and would overshoot: then the rivals wait for this PC)
+        const double behind = (v < h.ema ? v : h.ema) - base;
+        if (InterlockedExchange(&g_catch_stop, 0)) { h.on = false; h.pause_until = now + g_freq.QuadPart * 5; }
+        if (!h.on) {
+            if (behind >= 1.5 && now >= h.pause_until) { if (!h.above_since) h.above_since = now; }
+            else h.above_since = 0;
+            if (h.above_since && now - h.above_since >= g_freq.QuadPart / 4) {
+                h.on = true; h.above_since = 0;
+                ov_log("catch-up: this PC is %.1f frames behind the rivals (%d of their inputs in hand, usually %d): shorter frames", behind, v, base);
+            }
+        } else if (behind < 0.5) h.on = false;
+        if (h.on && v >= 2) {   // the next 2 frames' inputs are here: a shorter frame can't freeze
+            const double f = (behind - 0.5) * 0.25;   // 1 frame behind past the dead band -> 25%
+            const double cap = g_cfg.catch_up_pct / 100.0;
+            us = (int)((f > cap ? cap : f) * 16667);
+            if (us < 0) us = 0;
+        }
+    }
+    InterlockedExchange(&g_catch_us, us);
+}
+int fp_catch_up_us(void) {
+    if (!g_cfg.catch_up || !g_catch_t || qpc() - g_catch_t > g_freq.QuadPart / 4) return 0;
+    return (int)g_catch_us;
+}
+FpCatchUp fp_catch_up_stats(void) {
+    FpCatchUp s{}; s.episodes = (int)g_episodes; s.frames_won = g_won_total_us / 16667.0;
+    if (g_hand.n) { s.behind = g_hand.ema; for (int k = 0, acc = 0; k < 64; k++) { acc += g_hand.cnt[k]; if (acc * 5 >= g_hand.n) { s.baseline = k; s.behind -= k; break; } } }
+    return s;
+}
 
 void fp_feed_phase_us(int us) {
     if (us > 167) us = 167; if (us < -167) us = -167;
@@ -201,10 +266,21 @@ static void pace(void) {
     if (!g_stats_t0) g_stats_t0 = now;
     if (now - g_stats_t0 >= g_freq.QuadPart * 60) stats_report(now);
     g_frames++;
-    const int extra = fp_extra_us(), nudge = fp_phase_us();
+    const int extra = fp_extra_us(), nudge = fp_phase_us(), catch_us = fp_catch_up_us();
     if (extra > 0) { g_slowed++; g_extra_sum_us += extra; }
     if (nudge) { g_nudged++; g_nudge_sum_us += nudge; }
-    const LONGLONG period = g_period + (LONGLONG)(extra + nudge) * g_freq.QuadPart / 1000000;
+    if (catch_us > 0) {
+        if (g_won_us == 0) g_episodes++;
+        g_catch_frames++; g_catch_sum_us += catch_us; g_won_us += catch_us; g_won_total_us += catch_us;
+        if (g_won_us >= g_cfg.catch_up_max * 16667.0) {
+            ov_log("catch-up: won back %d frames in one go, the most (catch_up_max): pause 5 s", g_cfg.catch_up_max);
+            InterlockedExchange(&g_catch_stop, 1); InterlockedExchange(&g_catch_us, 0); g_won_us = 0;
+        }
+    } else if (g_won_us > 0) {
+        ov_log("catch-up: back in step, %.1f frames won back", g_won_us / 16667.0);
+        g_won_us = 0;
+    }
+    const LONGLONG period = g_period + (LONGLONG)(extra + nudge - catch_us) * g_freq.QuadPart / 1000000;
     if (!g_next) { g_next = now + period; }
     else {
         g_next += period;
@@ -243,6 +319,8 @@ int fp_apply_ex(uint8_t *base, const FramePacerConfig &in) {
     g_cfg = in;
     if (g_cfg.max_us < 0) g_cfg.max_us = 0;
     if (g_cfg.max_us > 4000) g_cfg.max_us = 4000;
+    if (g_cfg.catch_up_pct < 5) g_cfg.catch_up_pct = 5; if (g_cfg.catch_up_pct > 50) g_cfg.catch_up_pct = 50;
+    if (g_cfg.catch_up_max < 1) g_cfg.catch_up_max = 1; if (g_cfg.catch_up_max > 60) g_cfg.catch_up_max = 60;
     if (!in.enabled) { snprintf(g_status, sizeof(g_status), "off"); return ND_OFF; }
     QueryPerformanceFrequency(&g_freq);
     g_period = (g_freq.QuadPart + 30) / 60;
@@ -278,6 +356,7 @@ int fp_apply_ex(uint8_t *base, const FramePacerConfig &in) {
              g_timer ? "" : " (no high-resolution timer)", g_cfg.time_sync ? "on" : "off");
     if (g_cfg.time_sync) { size_t n = strlen(g_status); snprintf(g_status + n, sizeof(g_status) - n, " (up to +%d us a frame)", g_cfg.max_us); }
     if (g_cfg.late_start) { size_t n = strlen(g_status); snprintf(g_status + n, sizeof(g_status) - n, "; late frame start on (the wait after the Present)"); }
+    if (g_cfg.catch_up) { size_t n = strlen(g_status); snprintf(g_status + n, sizeof(g_status) - n, "; catch-up on (up to %d%% shorter frames)", g_cfg.catch_up_pct); }
     fp_set_late_start(g_cfg.late_start);
     ov_log("frame pacer: %s", g_status);
     return ND_ON;

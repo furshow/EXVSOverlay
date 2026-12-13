@@ -494,7 +494,10 @@ void np_tick(void **holder) {
     }
     g_rivals = (int)*(uint64_t *)(pad + 0x28) - 1;
     if (*(uint64_t *)(pad + 0x28) <= 1) return;   // offline: the game's PadDelayInc doesn't raise either
-    if (g_in_hand_ok && g_t0) { const int h = in_hand(pad, frame, (int)delay + 2); if (h >= 0) fp_feed_in_hand(h); }   // time sync
+    if (g_in_hand_ok && g_t0) {   // time sync (capped at delay + 2, as before) and catch-up (up to delay + 12)
+        const int h = in_hand(pad, frame, (int)delay + 12);
+        if (h >= 0) { fp_feed_in_hand(h < (int)delay + 2 ? h : (int)delay + 2); fp_feed_hand(h, (int)delay); }
+    }
     if (!g_t0) {   // still loading: wait until the battle frames move
         g_last_delay = delay;
         if (frame == g_last_frame) return;

@@ -19,6 +19,11 @@ section of the released version as the release notes.
   overlay's Present hook is ever missed it goes back to the old order by itself. The log says every 60 s how long
   the work took. Idea from ServerOmega's exvs2-client ("LateFrameStart"); own code.
 ### Online
+- **Catch-up** (`catch_up=1`, off by default; needs frame pacer and delay from ping): after a hitch on this PC it runs
+  a few frames behind and the rivals freeze on each of its inputs. It shows as more of the rivals' inputs in hand
+  than usual; then frames get shorter (up to 25%, `catch_up_pct`) until it is back in step, at most 12 frames in one
+  go (`catch_up_max`), and only while the next frames' inputs are already here (never predicts). Idea from
+  ServerOmega's exvs2-client StallCatchUp; own code.
 - **Desync finder** (testers, `desync_finder=1`, off by default; needs delay from ping): every battle frame the overlay
   reads each unit's state (position, HP, action, speed...) and hashes it; overlays that both have it on compare their
   hashes four times a second in their own small datagrams (the game never sees them). The first frame that differs goes

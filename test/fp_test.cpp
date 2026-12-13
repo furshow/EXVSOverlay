@@ -34,7 +34,7 @@ static void run(int n, double work_ms, double *avg, double *worst, int feed = -1
 int main(int argc, char **argv) {
     if (argc < 3) { printf("fp_test <bngrw.dll> <other module>\n"); return 1; }
     uint8_t *other = (uint8_t *)((uintptr_t)LoadLibraryExA(argv[2], NULL, DONT_RESOLVE_DLL_REFERENCES) & ~(uintptr_t)3);
-    FramePacerConfig c; c.enabled = true; c.time_sync = true; c.max_us = 1000;
+    FramePacerConfig c; c.enabled = true; c.time_sync = true; c.max_us = 1000; c.catch_up = true;
     check(other && fp_apply_ex(other, c) == ND_MISMATCH, "another module: limiter not found, off");
     FramePacerConfig off;
     check(fp_apply_ex(nullptr, off) == ND_OFF, "disabled: off");
@@ -123,6 +123,38 @@ int main(int argc, char **argv) {
     { double t = now_ms(); fp_after_present(); check(now_ms() - t < 0.2, "after that, the call after the Present does nothing"); }
 
     printf("status: %s\n", fp_status());
+    // catch-up: 6 s at 2 inputs in hand (the usual), then 4 frames behind; what is won back lowers the inputs in hand
+    fp_set_late_start(false); fp_set_extra_us(0);
+    {
+        fp_wait();
+        for (int i = 0; i < 360; i++) { fp_feed_hand(2, 4); fp_wait(); }
+        check(fp_catch_up_us() == 0, "6 s at the usual inputs in hand: no catch-up");
+        double behind = 4, won = 0, first_ms = 0, max_us = 0; int short_frames = 0;
+        double last = now_ms();
+        for (int i = 0; i < 180; i++) {
+            fp_feed_hand(2 + (int)(behind - won + 0.5), 4);
+            if (fp_catch_up_us() > max_us) max_us = fp_catch_up_us();
+            fp_wait();
+            const double t = now_ms(), d = t - last; last = t;
+            if (d < 16.0) { short_frames++; if (!first_ms) first_ms = d; }
+            won += (1000.0 / 60 - d) / (1000.0 / 60);
+        }
+        printf("  4 behind: %d shorter frames (first %.2f ms, most -%.0f us), %.2f frames won back, now -%d us\n", short_frames, first_ms, max_us, won, fp_catch_up_us());
+        check(max_us > 4100 && max_us <= 4170 && first_ms > 12.3 && first_ms < 12.8, "frames 25% shorter at most (12.5 ms)");
+        check(won > 3.0 && won < 4.6 && fp_catch_up_us() == 0, "about the 4 frames won back, then 60 Hz again");
+        for (int i = 0; i < 30; i++) { fp_feed_hand(9, 6); fp_wait(); }
+        check(fp_catch_up_us() == 0, "the delay changed: the usual is measured again first (no catch-up for 5 s)");
+        for (int i = 0; i < 330; i++) { fp_feed_hand(6, 6); fp_wait(); }
+        double t0 = now_ms(); int n = 0;
+        for (int i = 0; i < 150; i++) { fp_feed_hand(26, 6); fp_wait(); n++; }   // 20 behind and nothing changes
+        const double won2 = (n * 1000.0 / 60 - (now_ms() - t0)) / (1000.0 / 60);
+        printf("  20 behind, stuck: %.2f frames won in 2.5 s, now -%d us\n", won2, fp_catch_up_us());
+        check(won2 > 11 && won2 < 13.5 && fp_catch_up_us() == 0, "at most catch_up_max (12) frames in one go, then a pause");
+        for (int i = 0; i < 30; i++) { fp_feed_hand(1, 6); }
+        check(fp_catch_up_us() == 0, "never with fewer than 2 inputs in hand");
+        const FpCatchUp st = fp_catch_up_stats();
+        check(st.episodes == 2, "2 catch-ups counted");
+    }
     printf("%s\n", bad ? "FAILED" : "ALL PASS");
     return bad;
 }

@@ -77,6 +77,7 @@ struct Config {
     bool time_sync = false;        // with frame_pacer + delay from ping: slow down a little while rivals' inputs run short
     bool late_frame_start = false; // with frame_pacer: the 60 Hz wait after the Present, not before (applied at game start)
     bool net_subframe_sync = false; // with frame_pacer + delay from ping: line the battle clocks up with the rivals' (game start)
+    bool catch_up = false;          // with frame_pacer + delay from ping: shorter frames while this PC is behind (game start)
     bool desync_finder = false;     // with delay from ping: hash the units every battle frame, compare with the rivals (game start)
     bool net_early_send = false;   // send the newest battle input right after the game writes it (applied at game start)
     bool vsync_off = false;        // Present with sync interval 0 (live; only with the loader's 60 fps limiter on)
@@ -153,6 +154,7 @@ static void save_config(void) {
     ini_set("late_frame_start", "%.0f", cfg.late_frame_start);
     ini_set("net_subframe_sync", "%.0f", cfg.net_subframe_sync);
     ini_set("desync_finder", "%.0f", cfg.desync_finder);
+    ini_set("catch_up", "%.0f", cfg.catch_up);
     ini_set("frame_meter", "%.0f", cfg.fd_meter);
     ini_set("skeleton_view", "%.0f", cfg.fd_bones);
     ini_set("hurtboxes", "%.0f", cfg.fd_hurt);
@@ -238,6 +240,7 @@ void menu_load_config(void) {
     ini_get_bool("late_frame_start", &cfg.late_frame_start);
     ini_get_bool("net_subframe_sync", &cfg.net_subframe_sync);
     ini_get_bool("desync_finder", &cfg.desync_finder);
+    ini_get_bool("catch_up", &cfg.catch_up);
     ini_get_bool("frame_meter", &cfg.fd_meter);
     ini_get_bool("skeleton_view", &cfg.fd_bones);
     ini_get_bool("hurtboxes", &cfg.fd_hurt);
@@ -1757,6 +1760,11 @@ static void tab_about(void) {
          "the game already sends, and the pacer runs a little faster or slower (59.4 to 60.6 fps) until both start their frames at "
          "the same moment, so neither waits for the other's inputs. Rivals need this overlay version with it on too; without it nothing changes.");
     ImGui::TextDisabled("Now:"); ImGui::SameLine(); ImGui::TextWrapped("%s", fp_status());
+    if (ImGui::Checkbox("Catch-up (next game start)", &cfg.catch_up)) save_config();
+    hint("With frame pacer and delay from ping on: after a hitch on this PC (disk, shaders, antivirus) it is a few frames "
+         "behind the rivals, and they freeze on every late input of yours. With this on it runs shorter frames (up to 25%, "
+         "catch_up_pct) until it is back in step, at most 12 frames in one go (catch_up_max), and only while the rivals' "
+         "inputs for the next frames are already here: it never guesses. Only your own PC changes. Best with Vsync off.");
     if (ImGui::Checkbox("Early input send (next game start)", &cfg.net_early_send)) save_config();
     hint("Sends your newest input to the other PCs as soon as the game writes it, instead of with the next network update "
          "(that can be up to one frame later). Inputs keep their frames; only the moment they leave changes, and each PC can "
