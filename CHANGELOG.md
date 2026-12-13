@@ -4,6 +4,11 @@ All notable changes to EXVS Overlay. The release workflow (.github/workflows/bui
 section of the released version as the release notes.
 
 ## [Unreleased]
+
+## [1.6.0] - 2026-12-13
+### Menu
+- **Shorter menu**: the long explanation under each option is now a small **(?)** next to it; the text shows when
+  the mouse is over the (?) or the option (or the option is selected with the keyboard / controller)
 ### Display
 - **Low latency present (on by default; only with Vsync off at game start; About tab or `low_latency=0`).** The game
   lets up to 3 finished frames wait to be shown; now it is 1, so the frame that read your input reaches the screen
