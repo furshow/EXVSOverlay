@@ -22,7 +22,8 @@ section of the released version as the release notes.
 - **Catch-up** (`catch_up=1`, off by default; needs frame pacer and delay from ping): after a hitch on this PC it runs
   a few frames behind and the rivals freeze on each of its inputs. It shows as more of the rivals' inputs in hand
   than usual; then frames get shorter (up to 25%, `catch_up_pct`) until it is back in step, at most 12 frames in one
-  go (`catch_up_max`), and only while the next frames' inputs are already here (never predicts). Idea from
+  go (`catch_up_max`), and only while the next frames' inputs are already here (never predicts). It only starts after
+  a long frame on this PC itself (the rivals' own delay changes also bring more of their inputs in hand). Idea from
   ServerOmega's exvs2-client StallCatchUp; own code.
 - **Desync finder** (testers, `desync_finder=1`, off by default; needs delay from ping): every battle frame the overlay
   reads each unit's state (position, HP, action, speed...) and hashes it; overlays that both have it on compare their
@@ -41,7 +42,8 @@ section of the released version as the release notes.
   the game freezes a whole frame (16.7 ms) and only reads the network again in the next one. Now the frame first
   runs the game's own receive step again every ~0.25 ms for up to N ms; an input that arrives in that time keeps the
   battle moving. The log says per battle (and every 30 s) how many frames were rescued, how many froze anyway and how
-  long the waits took. Idea from ServerOmega's exvs2-client ("ShortWaitRescueMs"); own code.
+  long the waits took. After 6 rescues in a row run out of time (the rival left, a load) it stops waiting until a
+  frame has all its inputs. Idea from ServerOmega's exvs2-client ("ShortWaitRescueMs"); own code.
 - **1 frame of delay at a very low ping (off by default; About tab or `net_delay_ultra_ms=26`).** Needs delay from
   ping and the short wait rescue. At 2 frames, when the ping (p95, minus the frame the rival takes to answer) stays at
   or under the limit, nothing froze and nothing changed the delay for 15 s, and no rescue timed out in the last 10 s,
