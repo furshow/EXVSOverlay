@@ -639,10 +639,29 @@ static void section(const char *title) {
     ImGui::Separator();
 }
 
+// the explanation of the option drawn just before: a small (?) on its line; the text shows as a tooltip when the
+// mouse is over the (?) or over the option itself (or the option has the keyboard / controller focus)
 static void hint(const char *text) {
-    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-    ImGui::TextWrapped("%s", text);
+    const bool on_item = ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled) ||
+                         (ImGui::IsItemFocused() && ImGui::GetIO().NavVisible);   // NavVisible: moved with keyboard / controller, not the mouse
+    ImGui::SameLine();
+    ImGui::TextDisabled("(?)");
+    if (on_item || ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) {
+        ImGui::BeginTooltip();
+        ImGui::PushTextWrapPos(ImGui::GetFontSize() * 30.0f);
+        ImGui::TextUnformatted(text);
+        ImGui::PopTextWrapPos();
+        ImGui::EndTooltip();
+    }
+}
+
+static void section_hint(const char *title, const char *text) {   // section() with a (?) next to its title
+    ImGui::Spacing();
+    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.45f, 0.68f, 1.0f, 1.0f));
+    ImGui::TextUnformatted(title);
     ImGui::PopStyleColor();
+    hint(text);
+    ImGui::Separator();
 }
 
 static void frame_stats(float *avg_ms, float *worst_ms) {
@@ -1633,8 +1652,7 @@ static void updates_section(void) {
 }
 
 static void tab_training(void) {
-    section("Training tools");
-    hint("Only in Training and in Practice vs CPU. They turn themselves off in every other mode, online included.");
+    section_hint("Training tools", "Only in Training and in Practice vs CPU. They turn themselves off in every other mode, online included.");
     if (ImGui::Checkbox("Frame meter", &cfg.fd_meter)) save_config();
     hint("Two bars with the last 90 frames of you and your target, plus startup, total frames and frame advantage on hit after each attack. "
          "While this menu is open you can drag it anywhere.");
