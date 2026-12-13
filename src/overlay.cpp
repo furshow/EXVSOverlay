@@ -732,6 +732,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
             np.extra_ms = (int)GetPrivateProfileIntA("Overlay", "net_delay_ping_ms", np.extra_ms, ini);
             np.agree = GetPrivateProfileIntA("Overlay", "net_delay_agree", 1, ini) != 0;   // tell the rivals, use the highest asked
             np.jitter_pct = (int)GetPrivateProfileIntA("Overlay", "net_delay_jitter", np.jitter_pct, ini);   // % of the ping spread in the margin
+            np.ultra_ms = (int)GetPrivateProfileIntA("Overlay", "net_delay_ultra_ms", 0, ini);   // > 0: delay 1 at a steady low ping
             if (fixed > 0) { np.enabled = true; np.fixed = fixed; }
             nr_set_enabled(GetPrivateProfileIntA("Overlay", "net_report", 1, ini) != 0);   // path ping to the card server
             np_set_report(nr_send);
@@ -742,7 +743,9 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
             fp.max_us = (int)GetPrivateProfileIntA("Overlay", "time_sync_max_us", fp.max_us, ini);
             fp_apply(fp);
             es_apply((uint8_t *)GetModuleHandleW(NULL), GetPrivateProfileIntA("Overlay", "net_early_send", 0, ini) != 0);   // newest input sent in the same frame
-            nrs_apply((uint8_t *)GetModuleHandleW(NULL), (int)GetPrivateProfileIntA("Overlay", "net_rescue_ms", 0, ini));   // late input: read the network again before freezing
+            if (nrs_apply((uint8_t *)GetModuleHandleW(NULL), (int)GetPrivateProfileIntA("Overlay", "net_rescue_ms", 0, ini)) == 1)   // late input: read the network again before freezing
+                np_set_rescue_probe(nrs_timeouts_since);   // delay 1 needs it
+            else if (np.ultra_ms) ov_log("net ping delay: net_delay_ultra_ms=%d set, but the short wait rescue is off (net_rescue_ms): no delay 1", np.ultra_ms);
         }
         {   // input redundancy (menu disabled too); before the trace so the trace logs the game's own datagrams
             NetRedundConfig nr;

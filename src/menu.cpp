@@ -70,6 +70,7 @@ struct Config {
     bool net_ipv6 = true;          // IPv6 path to rivals with this overlay and IPv6 (applied at game start)
     int net_delay_fixed = 0;       // > 0: this delay for the whole online battle (overrides the two above)
     int net_rescue_ms = 0;         // > 0: a frame missing a rival's input reads the network again for up to N ms (game start)
+    int net_delay_ultra_ms = 0;    // > 0: delay 1 while the ping stays under this (needs the rescue; game start)
     bool net_redundancy = false;   // repeat unacked inputs in each battle datagram (applied at game start)
     bool frame_pacer = false;      // 60.000 Hz deadline in place of bngrw.dll's limiter (applied at game start)
     bool time_sync = false;        // with frame_pacer + delay from ping: slow down a little while rivals' inputs run short
@@ -139,6 +140,7 @@ static void save_config(void) {
     ini_set("net_ipv6", "%.0f", cfg.net_ipv6);
     ini_set("net_delay_fixed", "%.0f", cfg.net_delay_fixed);
     ini_set("net_rescue_ms", "%.0f", cfg.net_rescue_ms);
+    ini_set("net_delay_ultra_ms", "%.0f", cfg.net_delay_ultra_ms);
     ini_set("net_early_send", "%.0f", cfg.net_early_send);
     ini_set("vsync_off", "%.0f", cfg.vsync_off);
     ini_set("low_latency", "%.0f", cfg.low_latency);
@@ -220,6 +222,7 @@ void menu_load_config(void) {
     ini_get_bool("net_ipv6", &cfg.net_ipv6);
     ini_get_int("net_delay_fixed", &cfg.net_delay_fixed);
     ini_get_int("net_rescue_ms", &cfg.net_rescue_ms);
+    ini_get_int("net_delay_ultra_ms", &cfg.net_delay_ultra_ms);
     ini_get_bool("net_early_send", &cfg.net_early_send);
     ini_get_bool("vsync_off", &cfg.vsync_off);
     ini_get_bool("low_latency", &cfg.low_latency);
@@ -1733,6 +1736,11 @@ static void tab_about(void) {
          "reads the network again for up to these ms first: an input that arrives in that time keeps the battle moving. "
          "The wait comes out of the frame's idle time. Only your own PC changes. The log says per battle how many frames it saved.");
     ImGui::TextDisabled("Now:"); ImGui::SameLine(); ImGui::TextWrapped("%s", nrs_status());
+    bool ultra_on = cfg.net_delay_ultra_ms > 0;
+    if (ImGui::Checkbox("1 frame delay at very low ping (next game start)", &ultra_on)) { cfg.net_delay_ultra_ms = ultra_on ? 26 : 0; save_config(); }
+    hint("With delay from ping and short wait rescue on: when the delay is at 2 and the ping stays very low (26 ms by default, "
+         "net_delay_ultra_ms) for 15 s with no frozen frame, the delay goes to 1. It goes back to 2 as soon as the ping rises, frames "
+         "freeze or the rescue runs out of time twice in 10 s. LAN and same-city rivals only.");
     if (ImGui::Checkbox("Vsync off", &cfg.vsync_off)) { ov_set_vsync_off(cfg.vsync_off); save_config(); }
     hint("Each frame shows as soon as it is ready instead of waiting for the next screen refresh: less input lag, but the "
          "picture can tear. The game stays at 60 fps through the loader's limiter (config.ini FramerateLimit=True); "

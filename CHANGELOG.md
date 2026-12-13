@@ -10,6 +10,12 @@ section of the released version as the release notes.
   runs the game's own receive step again every ~0.25 ms for up to N ms; an input that arrives in that time keeps the
   battle moving. The log says per battle (and every 30 s) how many frames were rescued, how many froze anyway and how
   long the waits took. Idea from ServerOmega's exvs2-client ("ShortWaitRescueMs"); own code.
+- **1 frame of delay at a very low ping (off by default; About tab or `net_delay_ultra_ms=26`).** Needs delay from
+  ping and the short wait rescue. At 2 frames, when the ping (p95, minus the frame the rival takes to answer) stays at
+  or under the limit, nothing froze and nothing changed the delay for 15 s, and no rescue timed out in the last 10 s,
+  the delay goes to 1. Back to 2 when the ping goes 4 ms above the limit, 2 rescues time out within 10 s, frames
+  freeze right after, or the ping asks for more; not again for 30 s, and not after leaving twice in a battle.
+  `net_delay_fixed=1` still means 2. Idea from ServerOmega's exvs2-client ("UltraLowDelayRttMs"); own code.
 ### Display
 - **Low latency present (on by default; only with Vsync off at game start; About tab or `low_latency=0`).** The game
   lets up to 3 finished frames wait to be shown; now it is 1, so the frame that read your input reaches the screen

@@ -204,6 +204,9 @@ int g_start_delay;
 LONGLONG g_since;                  // only pings sent from then on count (battle frames moving + 1 s; under g_cs)
 LONGLONG g_last_frozen, g_last_change, g_lowered_at, g_last_up;   // g_last_up: last raise (ours or the game's)
 int g_floor, g_lowered_from, g_frozen_after_lower;
+// delay 1 (net_delay_ultra_ms): on now, when it last left, how often it entered / left in this battle
+bool g_ultra; LONGLONG g_ultra_left; int g_ultra_enters, g_ultra_leaves;
+int (*g_rescue_to)(long long);
 // what happened, for the log every 30 s of a battle: ticks, frozen ticks (battle frame didn't move), delay range,
 // the game's ramp moves
 struct Window { LONGLONG t0; uint32_t ticks, frozen, lo, hi; int up, down; } g_win;
@@ -315,6 +318,7 @@ static void (*g_report)(const NrItem *, int);
 static bool g_reported;   // this battle's path report went out
 static int g_report_ms = 60000;
 void np_set_report(void (*fn)(const NrItem *, int), int after_ms) { g_report = fn; g_report_ms = after_ms; }
+void np_set_rescue_probe(int (*fn)(long long)) { g_rescue_to = fn; }
 
 // the ping of the battle so far to each rival that sent inputs in the last 3 s (at least 20 answered pings)
 static int battle_rtt(NrItem *out, int cap, LONGLONG now) {
@@ -391,6 +395,7 @@ void np_tick(void **holder) {
         if (g_pad && g_t0) win_report("end of the last battle (its last part)");
         g_pad = pad; g_t0 = 0; g_ceded = false; g_last_raise = g_above_since = g_last_target_t = 0; g_have = false;
         g_last_frozen = g_last_change = g_lowered_at = g_last_up = 0; g_floor = g_lowered_from = g_frozen_after_lower = 0;
+        g_ultra = false; g_ultra_left = 0; g_ultra_enters = g_ultra_leaves = 0;
         g_last_delay = delay; g_start_delay = (int)delay; g_last_frame = frame;
         g_own = g_peer_want = g_peer_n = 0; g_two_since = 0; g_reported = false;
         InterlockedExchange(&g_want, g_cfg.fixed); InterlockedExchange(&g_want_fixed, g_cfg.fixed ? 1 : 0);
@@ -483,6 +488,37 @@ void np_tick(void **holder) {
         ov_log("net ping delay: 3 -> 2 (ping steady for 15 s: p50 %.0f / p90 %.0f / p95 %.0f ms asks %d)", g_p50, g_p90, g_p95, g_target);
         return;
     }
+    // delay 1 (net_delay_ultra_ms; idea: ServerOmega's "UltraLowDelayRttMs"): at 2, when the ping's p95 minus the
+    // pong's frame stays at or under the limit, the ping and every rival ask for 2 or less, nothing froze and nothing
+    // changed the delay for 15 s, and the short wait rescue had no timeout in the last 10 s: 2 -> 1. Back to 2 when
+    // the ping goes 4 ms above the limit, 2 rescues time out within 10 s, frames freeze right after (the floor), or
+    // the ping asks for more than 2. Not again for 30 s after it left, and not after leaving twice in a battle.
+    const double net95 = g_p95 - 16.7;
+    if (g_ultra && delay != 1) g_ultra = false;   // the game's ramp moved it
+    if (g_ultra) {
+        const int to = g_rescue_to ? g_rescue_to(now - g_freq.QuadPart * 10) : 99;
+        const char *why = net95 > g_cfg.ultra_ms + 4 ? "the ping went up" : to >= 2 ? "2 rescues timed out within 10 s" :
+                          g_floor >= 2 ? "frames froze right after" : g_target > 2 ? "the ping asks for more" : nullptr;
+        if (why) {
+            delay = 2; g_ultra = false; g_ultra_left = now; g_ultra_leaves++;
+            g_last_delay = delay; g_last_change = now; g_last_up = now; g_above_since = 0;
+            if (delay > g_win.hi) g_win.hi = delay;
+            ov_log("net ping delay: 1 -> 2 (%s; ping p95 %.0f ms, limit %d)", why, g_p95, g_cfg.ultra_ms);
+            return;
+        }
+        return;   // stays at 1: the raise / lower rules below are for 2 and up
+    }
+    if (g_cfg.ultra_ms && g_rescue_to && !start && delay == 2 && g_target <= 2 && g_floor < 2 && g_ultra_leaves < 2 &&
+        net95 <= g_cfg.ultra_ms && now - g_last_change >= g_freq.QuadPart * 15 &&
+        (!g_last_frozen || now - g_last_frozen >= g_freq.QuadPart * 15) &&
+        (!g_ultra_left || now - g_ultra_left >= g_freq.QuadPart * 30) && g_rescue_to(now - g_freq.QuadPart * 10) == 0) {
+        delay = 1; g_ultra = true; g_ultra_enters++;
+        g_last_delay = delay; g_last_change = now; g_above_since = 0;
+        g_lowered_at = now; g_lowered_from = 2; g_frozen_after_lower = 0;
+        if (delay < g_win.lo) g_win.lo = delay;
+        ov_log("net ping delay: 2 -> 1 (ping p95 %.0f ms <= %d + one frame, steady for 15 s, no rescue timed out)", g_p95, g_cfg.ultra_ms);
+        return;
+    }
     // hold: after a raise (frames were late or the ping went up) the delay stays for 10 s before it may come down
     if (!start && g_target <= (int)delay - 2 && (int)delay > low && now - g_last_change >= g_freq.QuadPart * 5 &&
         (!g_last_up || now - g_last_up >= g_freq.QuadPart * 10) &&
@@ -532,6 +568,8 @@ int np_apply_ex(uint8_t *iat_base, uint8_t *base, const NetPingConfig &in) {
     if (g_cfg.min < 1) g_cfg.min = 1; if (g_cfg.min > g_cfg.max) g_cfg.min = g_cfg.max;
     if (g_cfg.jitter_pct < 0) g_cfg.jitter_pct = 0; if (g_cfg.jitter_pct > 300) g_cfg.jitter_pct = 300;
     if (g_cfg.fixed < 0) g_cfg.fixed = 0; if (g_cfg.fixed == 1) g_cfg.fixed = 2; if (g_cfg.fixed > 12) g_cfg.fixed = 12;
+    if (g_cfg.ultra_ms < 0) g_cfg.ultra_ms = 0; if (g_cfg.ultra_ms > 50) g_cfg.ultra_ms = 50;
+    if (g_cfg.ultra_ms && g_cfg.min > 2) { ov_log("net ping delay: net_delay_ultra_ms=%d set, but net_delay_min is %d (needs 2 or less): no delay 1", g_cfg.ultra_ms, g_cfg.min); g_cfg.ultra_ms = 0; }
     const DWORD image = image_size(base);
     if (kSite + 5 > image || kLocalStep + 10 > image || kInc + 12 > image || kDec + 4 > image ||
         memcmp(base + kSite, kSiteOrig, 5) != 0 || memcmp(base + kLocalStep, kLocalStepOrig, 10) != 0 ||
@@ -559,8 +597,9 @@ int np_apply_ex(uint8_t *iat_base, uint8_t *base, const NetPingConfig &in) {
         return ND_FAILED;
     }
     if (g_cfg.fixed) snprintf(g_status, sizeof(g_status), "fixed delay: %d frames in every online battle (net_delay_fixed)", g_cfg.fixed);
-    else snprintf(g_status, sizeof(g_status), "on (+%d ms margin + %d%% of the jitter, %d..%d%s); no online battle yet", g_cfg.extra_ms,
-                  g_cfg.jitter_pct, g_cfg.min, g_cfg.max, g_cfg.agree ? ", agreed with the rivals" : "");
+    else snprintf(g_status, sizeof(g_status), "on (+%d ms margin + %d%% of the jitter, %d..%d%s%s); no online battle yet", g_cfg.extra_ms,
+                  g_cfg.jitter_pct, g_cfg.ultra_ms ? 1 : g_cfg.min, g_cfg.max, g_cfg.agree ? ", agreed with the rivals" : "",
+                  g_cfg.ultra_ms ? ", 1 frame with a steady low ping and the short wait rescue" : "");
     ov_log("net ping delay: %s", g_status);
     return ND_ON;
 }

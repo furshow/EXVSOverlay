@@ -10,7 +10,11 @@ struct NetPingConfig {
     int fixed = 0;       // net_delay_fixed: > 0 = this delay for the whole online battle (2..12), nothing changes it
     bool agree = true;   // net_delay_agree: tell the rivals what delay this PC asks for and use the highest asked
     int jitter_pct = 100; // net_delay_jitter: % of the ping's spread ((p95 - p50) / 2) added to the margin, 0 = off
+    int ultra_ms = 0;    // net_delay_ultra_ms: > 0 = may go 2 -> 1 while the ping (p95, minus the pong's frame) stays
+                         // at or under this; needs the short wait rescue (np_set_rescue_probe) and net_delay_min <= 2
 };
+// the short wait rescue's timed-out rescues after a QPC time (netrescue.cpp nrs_timeouts_since); without it no delay 1
+void np_set_rescue_probe(int (*timeouts_since)(long long qpc_time));
 // frames of delay the ping asks for: 1 + ceil(((p90 - 16.7) / 2 + extra) / 16.67)  (p50 unused, logged)
 int np_frames_for(double p50_ms, double p90_ms, int extra_ms);
 // with the ping's spread: + jitter_pct % of (p95 - p50) / 2, at most 2 frames (33 ms) more
