@@ -28,6 +28,7 @@
 #include "framepacer.h"
 #include "lowlat.h"
 #include "netrescue.h"
+#include "desync.h"
 #include "netping.h"
 #include "netreport.h"
 #include "netv6.h"
@@ -741,6 +742,11 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
             nr_set_enabled(GetPrivateProfileIntA("Overlay", "net_report", 1, ini) != 0);   // path ping to the card server
             np_set_report(nr_send);
             np_apply((uint8_t *)GetModuleHandleW(NULL), np);
+            DesyncConfig dc;   // desync finder: unit hashes every battle frame, compared with the rivals' (np's frame step)
+            dc.enabled = GetPrivateProfileIntA("Overlay", "desync_finder", 0, ini) != 0;
+            dc.file = GetPrivateProfileIntA("Overlay", "desync_finder_file", 1, ini) != 0;
+            if (dc.enabled && !np.enabled) ov_log("desync finder: needs delay from ping (net_delay=1, net_delay_ping=1), off");
+            else if (dsf_apply((uint8_t *)GetModuleHandleW(NULL), dc)) np_set_desync(true, dsf_frame);
             FramePacerConfig fp;   // 60.000 Hz pacer in place of the loader's limiter + time sync (phase 3)
             fp.enabled = GetPrivateProfileIntA("Overlay", "frame_pacer", 0, ini) != 0;
             fp.time_sync = fp.enabled && np.enabled && GetPrivateProfileIntA("Overlay", "time_sync", 0, ini) != 0;

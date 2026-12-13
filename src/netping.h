@@ -32,6 +32,11 @@ void np_set_report(void (*fn)(const NrItem *items, int n), int after_ms = 60000)
 struct NpLink { uint32_t ip; uint16_t port; float p50, p90; float loss; int n; };   // ip / port in network order; loss 0..1
 int np_links(NpLink *out, int cap);
 
+// desync finder (desync.cpp): say it in the ping bytes, call frame_cb once per new battle frame (battle thread);
+// the battle rivals whose overlay says it has it on (last 3 s)
+void np_set_desync(bool on, void (*frame_cb)(void *pad, uint32_t frame));
+int np_desync_rivals(uint32_t *ip, uint16_t *port, int cap);
+
 // for the tests: the per-frame step on a PadSync holder, and the RTT the hooks measured so far
 void np_tick(void **holder);
 bool np_target(int *frames, double *p50, double *p90, int *peers);

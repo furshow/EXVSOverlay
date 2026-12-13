@@ -19,6 +19,11 @@ section of the released version as the release notes.
   overlay's Present hook is ever missed it goes back to the old order by itself. The log says every 60 s how long
   the work took. Idea from ServerOmega's exvs2-client ("LateFrameStart"); own code.
 ### Online
+- **Desync finder** (testers, `desync_finder=1`, off by default; needs delay from ping): every battle frame the overlay
+  reads each unit's state (position, HP, action, speed...) and hashes it; overlays that both have it on compare their
+  hashes four times a second in their own small datagrams (the game never sees them). The first frame that differs goes
+  to the log with the units of both PCs. Also writes `DesyncLogs\battle-*.csv` (`desync_finder_file=0` to stop it).
+  Read only. Idea from ServerOmega's exvs2-client DesyncFinder; own code.
 - **Sub-frame sync (off by default; needs frame pacer and delay from ping; About tab or `net_subframe_sync=1`).**
   This PC and the rivals' overlays time each other's battle frames through the bytes of the game's own pings that
   the game never reads (a new v2 layout, only sent to a rival whose overlay says it reads it; older overlays keep

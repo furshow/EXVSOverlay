@@ -71,6 +71,7 @@ struct Peer {
     uint32_t ip; uint16_t port; bool used; LONGLONG last_seen, last_input;
     int want; LONGLONG want_t;   // the delay this rival's overlay asks for (agreed delay), when it last said so
     bool v2;                     // its overlay reads the v2 ping bytes (sub-frame sync)
+    LONGLONG dsf_t;              // its overlay has the desync finder on (when it last said so)
     struct Ph { LONGLONG t; float d; } ph[64]; int ph_next;   // D = our battle clock at arrival - its clock at sending
     float peer_d; LONGLONG peer_d_t;                          // the D it measures towards us (its min of 2 s)
     Req req[kReq]; int req_next;
@@ -117,6 +118,8 @@ Peer *peer_of(const sockaddr *a, bool create, LONGLONG now) {
 // offset is (D_ours - D_theirs) / 2: the trip cancels, no round trip needed.
 volatile LONG g_want, g_want_fixed;   // what this PC asks for (0 = nothing yet)
 bool g_sub;                           // net_subframe_sync
+bool g_dsf;                           // desync finder on (said in the ping bytes)
+void (*g_frame_cb)(void *pad, uint32_t frame);   // desync finder: called once per new battle frame
 CRITICAL_SECTION g_clk_cs; uint32_t g_clk_frame; LONGLONG g_clk_t; bool g_clk_ok;   // battle clock (np_tick)
 bool battle_clock(LONGLONG now, double *c) {   // battle frame + fraction since it started (< 1: frozen = behind)
     EnterCriticalSection(&g_clk_cs);
@@ -137,7 +140,7 @@ float min_d(const Peer::Ph *ph, LONGLONG now, int *n) {   // min D over the last
 }
 uint8_t want_sum(const uint8_t *c) { uint8_t x = 0xA5; for (int i = 17; i < 23; i++) x = (uint8_t)((x ^ c[i]) * 31 + 7); return x; }
 void put_want(uint8_t *c, int want, bool fixed) {
-    c[17] = 'X'; c[18] = 'D'; c[19] = 1; c[20] = (uint8_t)want; c[21] = (fixed ? 1 : 0) | (g_sub ? 2 : 0); c[22] = 0; c[23] = want_sum(c);
+    c[17] = 'X'; c[18] = 'D'; c[19] = 1; c[20] = (uint8_t)want; c[21] = (fixed ? 1 : 0) | (g_sub ? 2 : 0) | (g_dsf ? 4 : 0); c[22] = 0; c[23] = want_sum(c);
 }
 // v2 (the clock is read here, at sending)
 bool put_v2(uint8_t *c, int want, bool fixed, const Peer::Ph *ph, LONGLONG now) {
@@ -147,7 +150,7 @@ bool put_v2(uint8_t *c, int want, bool fixed, const Peer::Ph *ph, LONGLONG now) 
     const float md = min_d(ph, now, nullptr);
     int dq = md > 1e8f ? -128 : (int)(md * 16 + (md >= 0 ? 0.5f : -0.5f));
     if (dq != -128) { if (dq > 127) dq = 127; if (dq < -127) dq = -127; }
-    c[17] = 'X'; c[18] = 2; c[19] = (uint8_t)((want & 15) | (fixed ? 16 : 0)); c[20] = (uint8_t)f;
+    c[17] = 'X'; c[18] = 2; c[19] = (uint8_t)((want & 15) | (fixed ? 16 : 0) | (g_dsf ? 32 : 0)); c[20] = (uint8_t)f;
     c[21] = (uint8_t)((clk - f) * 256); c[22] = (uint8_t)(int8_t)dq; c[23] = sum2(c);
     return true;
 }
@@ -181,7 +184,12 @@ void scan(Peer &p, bool out, const uint8_t *d, int n, LONGLONG now) {
         if (c[0] != 0xC1 || c[1] != 5) continue;
         const uint64_t counter = rd64(c + 8);
         const bool request = c[16] != 0;
-        if (!out) { const int w = get_want(c); if (w) { p.want = w; p.want_t = now; } if (g_sub) got_ping_bytes(p, c, now); }
+        if (!out) {
+            const int w = get_want(c); if (w) { p.want = w; p.want_t = now; }
+            if (c[17] == 'X' && ((c[18] == 'D' && c[19] == 1 && c[22] == 0 && c[23] == want_sum(c) && (c[21] & 4)) ||
+                                 (c[18] == 2 && c[23] == sum2(c) && (c[19] & 32)))) p.dsf_t = now;   // desync finder on there
+            if (g_sub) got_ping_bytes(p, c, now);
+        }
         if (out && request) {   // our ping; only timed while battle inputs flow (see the top)
             if (!p.last_input || now - p.last_input > g_freq.QuadPart) continue;
             Req &r = p.req[p.req_next]; p.req_next = (p.req_next + 1) % kReq;
@@ -212,7 +220,7 @@ int WSAAPI hook_sendto(SOCKET s, const char *buf, int len, int flags, const sock
         }
         LeaveCriticalSection(&g_cs);
         const int want = g_want;
-        if (rival && (v2 || (g_cfg.agree && want > 0) || g_sub) && len <= 1500) {   // our bytes in every ping (see put_want / put_v2)
+        if (rival && (v2 || (g_cfg.agree && want > 0) || g_sub || g_dsf) && len <= 1500) {   // our bytes in every ping (see put_want / put_v2)
             const uint8_t *d = (const uint8_t *)buf;
             uint8_t out[1500]; bool any = false;
             for (int off = 0, sz; off < len; off += sz) {
@@ -432,6 +440,19 @@ int np_links(NpLink *out, int cap) {
     return k;
 }
 
+void np_set_desync(bool on, void (*frame_cb)(void *pad, uint32_t frame)) { g_dsf = on; g_frame_cb = on ? frame_cb : nullptr; }
+
+int np_desync_rivals(uint32_t *ip, uint16_t *port, int cap) {
+    if (!g_hooked) return 0;
+    const LONGLONG now = qpc(), recent = g_freq.QuadPart * 3;
+    int k = 0;
+    EnterCriticalSection(&g_cs);
+    for (Peer &p : g_peers)
+        if (k < cap && p.used && p.dsf_t && now - p.dsf_t <= recent && p.last_input && now - p.last_input <= recent) { ip[k] = p.ip; port[k] = p.port; k++; }
+    LeaveCriticalSection(&g_cs);
+    return k;
+}
+
 bool np_target(int *frames, double *p50o, double *p90o, int *peers) {
     const LONGLONG now = qpc(), win = g_freq.QuadPart * 5, recent = g_freq.QuadPart * 3;
     static float v[kSamples];
@@ -482,6 +503,7 @@ void np_tick(void **holder) {
         win_reset(now, delay);
     }
     g_win.ticks++;
+    if (g_frame_cb && frame != g_last_frame) g_frame_cb(pad, frame);   // desync finder: once per new battle frame
     if (g_sub && (frame != g_last_frame || !g_clk_ok)) {   // battle clock: this frame started now
         EnterCriticalSection(&g_clk_cs); g_clk_frame = frame; g_clk_t = now; g_clk_ok = true; LeaveCriticalSection(&g_clk_cs);
     }

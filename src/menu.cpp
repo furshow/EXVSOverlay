@@ -19,6 +19,7 @@ void ov_set_vsync_off(bool on);   // overlay.cpp
 #include "framepacer.h"
 #include "lowlat.h"
 #include "netrescue.h"
+#include "desync.h"
 #include "framedata.h"
 
 static const int ARCADE_COUNT = 2;   // Card, Coin
@@ -76,6 +77,7 @@ struct Config {
     bool time_sync = false;        // with frame_pacer + delay from ping: slow down a little while rivals' inputs run short
     bool late_frame_start = false; // with frame_pacer: the 60 Hz wait after the Present, not before (applied at game start)
     bool net_subframe_sync = false; // with frame_pacer + delay from ping: line the battle clocks up with the rivals' (game start)
+    bool desync_finder = false;     // with delay from ping: hash the units every battle frame, compare with the rivals (game start)
     bool net_early_send = false;   // send the newest battle input right after the game writes it (applied at game start)
     bool vsync_off = false;        // Present with sync interval 0 (live; only with the loader's 60 fps limiter on)
     bool low_latency = true;       // swap chain frame latency 1 while vsync is off (applied at game start)
@@ -150,6 +152,7 @@ static void save_config(void) {
     ini_set("time_sync", "%.0f", cfg.time_sync);
     ini_set("late_frame_start", "%.0f", cfg.late_frame_start);
     ini_set("net_subframe_sync", "%.0f", cfg.net_subframe_sync);
+    ini_set("desync_finder", "%.0f", cfg.desync_finder);
     ini_set("frame_meter", "%.0f", cfg.fd_meter);
     ini_set("skeleton_view", "%.0f", cfg.fd_bones);
     ini_set("hurtboxes", "%.0f", cfg.fd_hurt);
@@ -234,6 +237,7 @@ void menu_load_config(void) {
     ini_get_bool("time_sync", &cfg.time_sync);
     ini_get_bool("late_frame_start", &cfg.late_frame_start);
     ini_get_bool("net_subframe_sync", &cfg.net_subframe_sync);
+    ini_get_bool("desync_finder", &cfg.desync_finder);
     ini_get_bool("frame_meter", &cfg.fd_meter);
     ini_get_bool("skeleton_view", &cfg.fd_bones);
     ini_get_bool("hurtboxes", &cfg.fd_hurt);
@@ -1769,6 +1773,12 @@ static void tab_about(void) {
          "reads the network again for up to these ms first: an input that arrives in that time keeps the battle moving. "
          "The wait comes out of the frame's idle time. Only your own PC changes. The log says per battle how many frames it saved.");
     ImGui::TextDisabled("Now:"); ImGui::SameLine(); ImGui::TextWrapped("%s", nrs_status());
+    if (ImGui::Checkbox("Desync finder (testers, next game start)", &cfg.desync_finder)) save_config();
+    hint("With delay from ping on: every battle frame this PC reads the state of each unit (position, HP, action...) and "
+         "compares it with the rivals' overlays that have this on too. If both PCs stop seeing the same battle, the log says "
+         "the first frame that differed and the units on both PCs. Read only: nothing in the game changes. Also writes "
+         "DesyncLogs\\battle-*.csv (desync_finder_file=0 to stop it).");
+    ImGui::TextDisabled("Now:"); ImGui::SameLine(); ImGui::TextWrapped("%s", dsf_status());
     bool ultra_on = cfg.net_delay_ultra_ms > 0;
     if (ImGui::Checkbox("1 frame delay at very low ping (next game start)", &ultra_on)) { cfg.net_delay_ultra_ms = ultra_on ? 26 : 0; save_config(); }
     hint("With delay from ping and short wait rescue on: when the delay is at 2 and the ping stays very low (26 ms by default, "
