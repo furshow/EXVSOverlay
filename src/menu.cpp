@@ -18,6 +18,7 @@ void ov_set_vsync_off(bool on);   // overlay.cpp
 #include "netreport.h"
 #include "framepacer.h"
 #include "lowlat.h"
+#include "netrescue.h"
 #include "framedata.h"
 
 static const int ARCADE_COUNT = 2;   // Card, Coin
@@ -68,6 +69,7 @@ struct Config {
     bool net_delay_agree = true;   // tell the rivals the delay this PC asks for, use the highest asked (applied at game start)
     bool net_ipv6 = true;          // IPv6 path to rivals with this overlay and IPv6 (applied at game start)
     int net_delay_fixed = 0;       // > 0: this delay for the whole online battle (overrides the two above)
+    int net_rescue_ms = 0;         // > 0: a frame missing a rival's input reads the network again for up to N ms (game start)
     bool net_redundancy = false;   // repeat unacked inputs in each battle datagram (applied at game start)
     bool frame_pacer = false;      // 60.000 Hz deadline in place of bngrw.dll's limiter (applied at game start)
     bool time_sync = false;        // with frame_pacer + delay from ping: slow down a little while rivals' inputs run short
@@ -136,6 +138,7 @@ static void save_config(void) {
     ini_set("net_delay_agree", "%.0f", cfg.net_delay_agree);
     ini_set("net_ipv6", "%.0f", cfg.net_ipv6);
     ini_set("net_delay_fixed", "%.0f", cfg.net_delay_fixed);
+    ini_set("net_rescue_ms", "%.0f", cfg.net_rescue_ms);
     ini_set("net_early_send", "%.0f", cfg.net_early_send);
     ini_set("vsync_off", "%.0f", cfg.vsync_off);
     ini_set("low_latency", "%.0f", cfg.low_latency);
@@ -216,6 +219,7 @@ void menu_load_config(void) {
     ini_get_bool("net_delay_agree", &cfg.net_delay_agree);
     ini_get_bool("net_ipv6", &cfg.net_ipv6);
     ini_get_int("net_delay_fixed", &cfg.net_delay_fixed);
+    ini_get_int("net_rescue_ms", &cfg.net_rescue_ms);
     ini_get_bool("net_early_send", &cfg.net_early_send);
     ini_get_bool("vsync_off", &cfg.vsync_off);
     ini_get_bool("low_latency", &cfg.low_latency);
@@ -1718,6 +1722,17 @@ static void tab_about(void) {
          "(that can be up to one frame later). Inputs keep their frames; only the moment they leave changes, and each PC can "
          "use it on its own. The log says every 30 s how many inputs left early: if none do, this PC already sends them in time.");
     ImGui::TextDisabled("Now:"); ImGui::SameLine(); ImGui::TextWrapped("%s", es_status());
+    bool rescue_on = cfg.net_rescue_ms > 0;
+    if (ImGui::Checkbox("Short wait rescue (next game start)", &rescue_on)) { cfg.net_rescue_ms = rescue_on ? 4 : 0; save_config(); }
+    if (rescue_on) {
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(120);
+        if (ImGui::SliderInt("ms##net_rescue", &cfg.net_rescue_ms, 1, 8, "%d", ImGuiSliderFlags_AlwaysClamp)) save_config();
+    }
+    hint("When a rival's input is a little late, the game freezes a whole frame (16.7 ms) to wait for it. With this on it "
+         "reads the network again for up to these ms first: an input that arrives in that time keeps the battle moving. "
+         "The wait comes out of the frame's idle time. Only your own PC changes. The log says per battle how many frames it saved.");
+    ImGui::TextDisabled("Now:"); ImGui::SameLine(); ImGui::TextWrapped("%s", nrs_status());
     if (ImGui::Checkbox("Vsync off", &cfg.vsync_off)) { ov_set_vsync_off(cfg.vsync_off); save_config(); }
     hint("Each frame shows as soon as it is ready instead of waiting for the next screen refresh: less input lag, but the "
          "picture can tear. The game stays at 60 fps through the loader's limiter (config.ini FramerateLimit=True); "

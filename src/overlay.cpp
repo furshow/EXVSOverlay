@@ -27,6 +27,7 @@
 #include "netredund.h"
 #include "framepacer.h"
 #include "lowlat.h"
+#include "netrescue.h"
 #include "netping.h"
 #include "netreport.h"
 #include "netv6.h"
@@ -741,6 +742,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
             fp.max_us = (int)GetPrivateProfileIntA("Overlay", "time_sync_max_us", fp.max_us, ini);
             fp_apply(fp);
             es_apply((uint8_t *)GetModuleHandleW(NULL), GetPrivateProfileIntA("Overlay", "net_early_send", 0, ini) != 0);   // newest input sent in the same frame
+            nrs_apply((uint8_t *)GetModuleHandleW(NULL), (int)GetPrivateProfileIntA("Overlay", "net_rescue_ms", 0, ini));   // late input: read the network again before freezing
         }
         {   // input redundancy (menu disabled too); before the trace so the trace logs the game's own datagrams
             NetRedundConfig nr;

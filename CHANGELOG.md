@@ -4,6 +4,12 @@ All notable changes to EXVS Overlay. The release workflow (.github/workflows/bui
 section of the released version as the release notes.
 
 ## [Unreleased]
+### Online
+- **Short wait rescue (off by default; About tab or `net_rescue_ms=1..8`).** When a rival's input is a little late
+  the game freezes a whole frame (16.7 ms) and only reads the network again in the next one. Now the frame first
+  runs the game's own receive step again every ~0.25 ms for up to N ms; an input that arrives in that time keeps the
+  battle moving. The log says per battle (and every 30 s) how many frames were rescued, how many froze anyway and how
+  long the waits took. Idea from ServerOmega's exvs2-client ("ShortWaitRescueMs"); own code.
 ### Display
 - **Low latency present (on by default; only with Vsync off at game start; About tab or `low_latency=0`).** The game
   lets up to 3 finished frames wait to be shown; now it is 1, so the frame that read your input reaches the screen
