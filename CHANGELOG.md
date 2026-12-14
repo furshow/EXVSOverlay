@@ -4,6 +4,20 @@ All notable changes to EXVS Overlay. The release workflow (.github/workflows/bui
 section of the released version as the release notes.
 
 ## [Unreleased]
+### Controls
+- **Keep very short taps (off by default; Controls tab or `tap_latch=1`).** The game reads an Xbox-style controller
+  once per frame, so a button tapped and released between two reads (a quick tap, a fast double press) never reached
+  it. The overlay now checks the controller every 1 ms while the game reads it, and the game's next read gets every
+  button that was pressed since the last one (and the highest trigger), once. Idea from ServerOmega's exvs2-client
+  ("TapLatch"); own code.
+- **Fresher stick and keyboard reads (off by default; Controls tab or `jvs_fresh_input=1`).** Arcade sticks and the
+  keyboard reach the game through the loader's emulated arcade I/O board: each frame the game used the buttons read
+  at the end of the previous frame. Now they are read again right when the frame starts, about one frame less input
+  lag. If that extra read is ever slow (3 in a row or 10 in all over 3 ms) it turns itself off. The log says every
+  60 s how long it took. Idea from ServerOmega's exvs2-client ("JvsFreshInput"); own code.
+- **Fresher DirectInput sticks (off by default; Controls tab or `raw_input_pump=1`).** Sticks in DirectInput / PS
+  mode reach the loader as window messages that waited for the game to handle them; now they are handed over right
+  before each read. Idea from ServerOmega's exvs2-client ("RawInputPump"); own code.
 
 ## [1.6.0] - 2026-12-13
 ### Menu

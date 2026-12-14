@@ -19,6 +19,7 @@ void ov_set_vsync_off(bool on);   // overlay.cpp
 #include "framepacer.h"
 #include "lowlat.h"
 #include "netrescue.h"
+#include "freshin.h"
 #include "desync.h"
 #include "framedata.h"
 
@@ -82,6 +83,9 @@ struct Config {
     bool net_early_send = false;   // send the newest battle input right after the game writes it (applied at game start)
     bool vsync_off = false;        // Present with sync interval 0 (live; only with the loader's 60 fps limiter on)
     bool low_latency = true;       // swap chain frame latency 1 while vsync is off (applied at game start)
+    bool tap_latch = false;        // XInput taps shorter than a frame reach the game (game start)
+    bool jvs_fresh_input = false;  // stick / keyboard sampled at the frame start, not the end of the last one (game start)
+    bool raw_input_pump = false;   // DirectInput sticks: queued reports handed to the loader before each sample (game start)
     bool show_net = true;          // connection bar in online battles: ping and path to each rival
     float net_x = -1, net_y = -1;  // its position (fraction of the screen), -1 = net_corner
     int net_corner = 0;
@@ -149,6 +153,9 @@ static void save_config(void) {
     ini_set("net_early_send", "%.0f", cfg.net_early_send);
     ini_set("vsync_off", "%.0f", cfg.vsync_off);
     ini_set("low_latency", "%.0f", cfg.low_latency);
+    ini_set("tap_latch", "%.0f", cfg.tap_latch);
+    ini_set("jvs_fresh_input", "%.0f", cfg.jvs_fresh_input);
+    ini_set("raw_input_pump", "%.0f", cfg.raw_input_pump);
     ini_set("frame_pacer", "%.0f", cfg.frame_pacer);
     ini_set("time_sync", "%.0f", cfg.time_sync);
     ini_set("late_frame_start", "%.0f", cfg.late_frame_start);
@@ -235,6 +242,9 @@ void menu_load_config(void) {
     ini_get_bool("net_early_send", &cfg.net_early_send);
     ini_get_bool("vsync_off", &cfg.vsync_off);
     ini_get_bool("low_latency", &cfg.low_latency);
+    ini_get_bool("tap_latch", &cfg.tap_latch);
+    ini_get_bool("jvs_fresh_input", &cfg.jvs_fresh_input);
+    ini_get_bool("raw_input_pump", &cfg.raw_input_pump);
     ini_get_bool("frame_pacer", &cfg.frame_pacer);
     ini_get_bool("time_sync", &cfg.time_sync);
     ini_get_bool("late_frame_start", &cfg.late_frame_start);
@@ -1600,6 +1610,19 @@ static void tab_controls(void) {
     ImGui::Checkbox("Hide these buttons from the game", &cfg.card_hide);
     if (menu_combo_used) ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.3f, 1.0f), "Back / Start also open the menu when both are held for half a second.");
     hint("Holding the button presses the game's key for it (from config.ini). After Choose button, release all buttons and press the one you want.");
+
+    section("Fresher input");
+    if (ImGui::Checkbox("Keep very short taps (next game start)", &cfg.tap_latch)) save_config();
+    hint("Xbox-style controllers: the game reads the pad once per frame (16.7 ms), so a button tapped and released between two "
+         "reads never reached it. With this on the overlay checks the pad every 1 ms and the game's next read gets the tap.");
+    if (ImGui::Checkbox("Fresher stick and keyboard reads (next game start)", &cfg.jvs_fresh_input)) save_config();
+    hint("Arcade sticks and keyboard go through the loader's emulated arcade board: the game used the buttons read at the END "
+         "of the previous frame. With this on they are read again right when the frame starts (about 1 frame less input lag). "
+         "Turns itself off if that extra read is ever slow.");
+    if (ImGui::Checkbox("Fresher DirectInput sticks (next game start)", &cfg.raw_input_pump)) save_config();
+    hint("Sticks in DirectInput / PS mode reach the loader as window messages that wait for the game to handle them. With this on "
+         "they are handed over right before each read, so the read has the stick's newest state. Best together with the option above.");
+    ImGui::TextDisabled("Now:"); ImGui::SameLine(); ImGui::TextWrapped("%s", fi_status());
 
     section("When the game isn't focused");
     ImGui::Checkbox("Game ignores my keyboard and controller##unfocused", &cfg.ignore_unfocused);
