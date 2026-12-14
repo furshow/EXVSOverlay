@@ -4,6 +4,10 @@ All notable changes to EXVS Overlay. The release workflow (.github/workflows/bui
 section of the released version as the release notes.
 
 ## [Unreleased]
+### Menu
+- **Netcode tab**: every online option moved out of About into its own tab, grouped as Input delay, Connection,
+  Frame timing and input lag, Advanced: very low ping, Replays and Diagnostics. Same options and ini keys; About keeps
+  the version, updates and credits
 
 ## [1.6.0] - 2026-12-13
 ### Menu

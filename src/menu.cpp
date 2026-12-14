@@ -1693,14 +1693,11 @@ static void tab_training(void) {
          "Frame advantage is measured from when you can act again to when the target can.");
 }
 
-static void tab_about(void) {
-    section("EXVS Overlay " OVERLAY_VERSION);
-    ImGui::TextWrapped("In-game menu for EXVSIB. It doesn't change any game files.");
-    ImGui::TextWrapped("Settings: %sEXVSOverlay.ini", ov_dir());
-    ImGui::TextWrapped("Log: %sEXVSOverlay.log", ov_dir());
-    ImGui::TextWrapped("Online sync fix (Intel / AMD): %s", det_status());
-    hint("To remove it, delete xinput9_1_0.dll from the game folder (or turn it off in EXVS Launcher).");
-    section("Online input delay");
+// Netcode: every online battle option, the most used first, advanced and testers' tools at the bottom
+static void tab_netcode(void) {
+    ImGui::TextDisabled("Online battles only. Options marked \"next game start\" apply after restarting the game.");
+    section_hint("Input delay", "How many frames ahead your inputs are sent. More delay = fewer freezes on a far or unsteady "
+                 "connection; less delay = a quicker feel. The adaptive options pick it from the ping; fixed delay keeps one value.");
     if (ImGui::Checkbox("Adaptive input delay (next game start)", &cfg.net_delay)) save_config();
     hint("The game already raises the online delay when frames freeze, but slowly, and it never goes back down below 6. "
          "This makes it react sooner (the game's own lowering rarely fires; \"Delay from ping\" brings it back down). Only numbers of the game's "
@@ -1718,6 +1715,16 @@ static void tab_about(void) {
     hint("Your delay keeps the RIVALS from freezing (your inputs leave that many frames ahead), so if you play at 2 and the "
          "rival at 5, the rival keeps waiting for you. With this on, each PC tells the others the delay its ping asks for, "
          "inside the game's own pings, and all use the highest. Rivals without this overlay just don't take part.");
+    bool fixed_on = cfg.net_delay_fixed > 0;
+    if (ImGui::Checkbox("Fixed delay (next game start)", &fixed_on)) { cfg.net_delay_fixed = fixed_on ? 6 : 0; save_config(); }
+    if (fixed_on) {
+        ImGui::SameLine(); ImGui::SetNextItemWidth(160);
+        if (ImGui::SliderInt("frames##fixed_delay", &cfg.net_delay_fixed, 2, 12, "%d", ImGuiSliderFlags_AlwaysClamp)) save_config();
+    }
+    hint("Always the same online delay, the whole battle (6 = 100 ms): nothing raises or lowers it, so it always feels "
+         "the same. In place of adaptive delay and delay from ping. Too low for the ping and the game freezes often while it waits for "
+         "the rival's inputs (~200 ms of ping needs 9); for far rivals the adaptive delay is better.");
+    section_hint("Connection", "How the battle traffic travels between the PCs, and how this PC sends its inputs.");
     if (ImGui::Checkbox("Connection bar in online battles", &cfg.show_net)) save_config();
     movable_combo("Position##net", mv_net);
     hint("One row per rival PC: 4 bars = great, 1 = bad (the ping, one bar less when it is spiky or pings get lost), the "
@@ -1728,21 +1735,28 @@ static void tab_about(void) {
          "IPv6: no NAT, no relay. Only while it answers and isn't slower than the usual path; else IPv4 as always. "
          "Needs \"Agree the delay\" on (that is how the overlays find each other).");
     ImGui::TextDisabled("IPv6:"); ImGui::SameLine(); ImGui::TextWrapped("%s", nv6_status());
-    bool fixed_on = cfg.net_delay_fixed > 0;
-    if (ImGui::Checkbox("Fixed delay (next game start)", &fixed_on)) { cfg.net_delay_fixed = fixed_on ? 6 : 0; save_config(); }
-    if (fixed_on) {
-        ImGui::SameLine(); ImGui::SetNextItemWidth(160);
-        if (ImGui::SliderInt("frames##fixed_delay", &cfg.net_delay_fixed, 2, 12, "%d", ImGuiSliderFlags_AlwaysClamp)) save_config();
-    }
-    hint("Always the same online delay, the whole battle (6 = 100 ms): nothing raises or lowers it, so it always feels "
-         "the same. In place of the two options above. Too low for the ping and the game freezes often while it waits for "
-         "the rival's inputs (~200 ms of ping needs 9); for far rivals the adaptive delay is better.");
     if (ImGui::Checkbox("Input redundancy (next game start)", &cfg.net_redundancy)) save_config();
     hint("Each input sent to the other PCs in battle also carries the previous ones they haven't confirmed yet, so a lost "
          "packet doesn't freeze the game while it is sent again. A bit more upload (a few KB/s, up to ~25 KB/s on a bad connection). Only your own "
          "sending changes; each PC can use it on its own. Turn it OFF on mobile data or a weak upload: with lag the copies can "
          "choke the connection. Fine tuning: net_redundancy_copies / _ms / _bytes in EXVSOverlay.ini.");
     ImGui::TextDisabled("Now:"); ImGui::SameLine(); ImGui::TextWrapped("%s", nr_status());
+    if (ImGui::Checkbox("Early input send (next game start)", &cfg.net_early_send)) save_config();
+    hint("Sends your newest input to the other PCs as soon as the game writes it, instead of with the next network update "
+         "(that can be up to one frame later). Inputs keep their frames; only the moment they leave changes, and each PC can "
+         "use it on its own. The log says every 30 s how many inputs left early: if none do, this PC already sends them in time.");
+    ImGui::TextDisabled("Now:"); ImGui::SameLine(); ImGui::TextWrapped("%s", es_status());
+    section_hint("Frame timing and input lag", "How this PC paces and shows its frames. Vsync off and low latency present cut the "
+                 "time from your input to the screen; the frame pacer is the base the options below it build on.");
+    if (ImGui::Checkbox("Vsync off", &cfg.vsync_off)) { ov_set_vsync_off(cfg.vsync_off); save_config(); }
+    hint("Each frame shows as soon as it is ready instead of waiting for the next screen refresh: less input lag, but the "
+         "picture can tear. The game stays at 60 fps through the loader's limiter (config.ini FramerateLimit=True); "
+         "with that limiter off this does nothing, because vsync is then what holds the game at 60.");
+    if (ImGui::Checkbox("Low latency present (next game start)", &cfg.low_latency)) save_config();
+    hint("With Vsync off: the game may keep up to 3 finished frames waiting to be shown; this keeps it to 1, so the frame "
+         "that reads your input reaches the screen sooner when the PC or GPU falls a little behind. Works on the vkd3d-proton "
+         "setup these game folders use. Only while Vsync off was on when the game started.");
+    ImGui::TextDisabled("Now:"); ImGui::SameLine(); ImGui::TextWrapped("%s", ll_status());
     if (ImGui::Checkbox("Frame pacer (next game start)", &cfg.frame_pacer)) save_config();
     hint("Replaces the loader's 60 fps limiter (config.ini FramerateLimit=True) with a precise clock: exactly 60.000 frames a second "
          "with steady frame times. The loader's own limiter runs each PC a little under 60, each by a different amount, so in lockstep "
@@ -1765,11 +1779,7 @@ static void tab_about(void) {
          "behind the rivals, and they freeze on every late input of yours. With this on it runs shorter frames (up to 25%, "
          "catch_up_pct) until it is back in step, at most 12 frames in one go (catch_up_max), and only while the rivals' "
          "inputs for the next frames are already here: it never guesses. Only your own PC changes. Best with Vsync off.");
-    if (ImGui::Checkbox("Early input send (next game start)", &cfg.net_early_send)) save_config();
-    hint("Sends your newest input to the other PCs as soon as the game writes it, instead of with the next network update "
-         "(that can be up to one frame later). Inputs keep their frames; only the moment they leave changes, and each PC can "
-         "use it on its own. The log says every 30 s how many inputs left early: if none do, this PC already sends them in time.");
-    ImGui::TextDisabled("Now:"); ImGui::SameLine(); ImGui::TextWrapped("%s", es_status());
+    section_hint("Advanced: very low ping", "For LAN and same-city rivals. Leave them off unless you know you need them.");
     bool rescue_on = cfg.net_rescue_ms > 0;
     if (ImGui::Checkbox("Short wait rescue (next game start)", &rescue_on)) { cfg.net_rescue_ms = rescue_on ? 4 : 0; save_config(); }
     if (rescue_on) {
@@ -1781,31 +1791,33 @@ static void tab_about(void) {
          "reads the network again for up to these ms first: an input that arrives in that time keeps the battle moving. "
          "The wait comes out of the frame's idle time. Only your own PC changes. The log says per battle how many frames it saved.");
     ImGui::TextDisabled("Now:"); ImGui::SameLine(); ImGui::TextWrapped("%s", nrs_status());
+    bool ultra_on = cfg.net_delay_ultra_ms > 0;
+    if (ImGui::Checkbox("1 frame delay at very low ping (next game start)", &ultra_on)) { cfg.net_delay_ultra_ms = ultra_on ? 26 : 0; save_config(); }
+    hint("With delay from ping and short wait rescue on: when the delay is at 2 and the ping stays very low (26 ms by default, "
+         "net_delay_ultra_ms) for 15 s with no frozen frame, the delay goes to 1. It goes back to 2 as soon as the ping rises, frames "
+         "freeze or the rescue runs out of time twice in 10 s. LAN and same-city rivals only.");
+    section("Replays");
+    if (ImGui::Checkbox("Send match replays to the card server", &cfg.upload_replays)) save_config();
+    hint("Replays saved on this PC (Class Match G, your own Live Monitor) go to the card server of config.ini, so its Battle History "
+         "can offer them. A replay holds the names and chip ids of its players, and anybody who can open that page can download it.");
+    if (replay_upload_count()) ImGui::Text("Sent this session: %d", replay_upload_count());
+    section_hint("Diagnostics", "Status and tools for testers. The desync finder only reads and logs: nothing in the battle changes.");
+    ImGui::TextWrapped("Online sync fix (Intel / AMD): %s", det_status());
     if (ImGui::Checkbox("Desync finder (testers, next game start)", &cfg.desync_finder)) save_config();
     hint("With delay from ping on: every battle frame this PC reads the state of each unit (position, HP, action...) and "
          "compares it with the rivals' overlays that have this on too. If both PCs stop seeing the same battle, the log says "
          "the first frame that differed and the units on both PCs. Read only: nothing in the game changes. Also writes "
          "DesyncLogs\\battle-*.csv (desync_finder_file=0 to stop it).");
     ImGui::TextDisabled("Now:"); ImGui::SameLine(); ImGui::TextWrapped("%s", dsf_status());
-    bool ultra_on = cfg.net_delay_ultra_ms > 0;
-    if (ImGui::Checkbox("1 frame delay at very low ping (next game start)", &ultra_on)) { cfg.net_delay_ultra_ms = ultra_on ? 26 : 0; save_config(); }
-    hint("With delay from ping and short wait rescue on: when the delay is at 2 and the ping stays very low (26 ms by default, "
-         "net_delay_ultra_ms) for 15 s with no frozen frame, the delay goes to 1. It goes back to 2 as soon as the ping rises, frames "
-         "freeze or the rescue runs out of time twice in 10 s. LAN and same-city rivals only.");
-    if (ImGui::Checkbox("Vsync off", &cfg.vsync_off)) { ov_set_vsync_off(cfg.vsync_off); save_config(); }
-    hint("Each frame shows as soon as it is ready instead of waiting for the next screen refresh: less input lag, but the "
-         "picture can tear. The game stays at 60 fps through the loader's limiter (config.ini FramerateLimit=True); "
-         "with that limiter off this does nothing, because vsync is then what holds the game at 60.");
-    if (ImGui::Checkbox("Low latency present (next game start)", &cfg.low_latency)) save_config();
-    hint("With Vsync off: the game may keep up to 3 finished frames waiting to be shown; this keeps it to 1, so the frame "
-         "that reads your input reaches the screen sooner when the PC or GPU falls a little behind. Works on the vkd3d-proton "
-         "setup these game folders use. Only while Vsync off was on when the game started.");
-    ImGui::TextDisabled("Now:"); ImGui::SameLine(); ImGui::TextWrapped("%s", ll_status());
-    section("Replays");
-    if (ImGui::Checkbox("Send match replays to the card server", &cfg.upload_replays)) save_config();
-    hint("Replays saved on this PC (Class Match G, your own Live Monitor) go to the card server of config.ini, so its Battle History "
-         "can offer them. A replay holds the names and chip ids of its players, and anybody who can open that page can download it.");
-    if (replay_upload_count()) ImGui::Text("Sent this session: %d", replay_upload_count());
+    ImGui::TextWrapped("Log: %sEXVSOverlay.log", ov_dir());
+}
+
+static void tab_about(void) {
+    section("EXVS Overlay " OVERLAY_VERSION);
+    ImGui::TextWrapped("In-game menu for EXVSIB. It doesn't change any game files.");
+    hint("To remove it, delete xinput9_1_0.dll from the game folder (or turn it off in EXVS Launcher).");
+    ImGui::TextWrapped("Settings: %sEXVSOverlay.ini", ov_dir());
+    ImGui::TextWrapped("Log: %sEXVSOverlay.log", ov_dir());
     updates_section();
 
     section("Credits");
@@ -1859,13 +1871,14 @@ void menu_draw(UINT w, UINT h) {
             }
         }
         // test host only: EXVSOVERLAY_TEST_TAB=display opens that tab, EXVSOVERLAY_TEST_RES=<ini value> saves it
-        static int test_init = 0; ImGuiTabItemFlags display_flags = 0, controls_flags = 0, graphics_flags = 0, about_flags = 0, training_flags = 0, sound_flags = 0;
+        static int test_init = 0; ImGuiTabItemFlags display_flags = 0, controls_flags = 0, graphics_flags = 0, about_flags = 0, training_flags = 0, sound_flags = 0, netcode_flags = 0;
         if (!test_init) {
             test_init = 1; char v[16];
             if (GetEnvironmentVariableA("EXVSOVERLAY_TEST_TAB", v, sizeof(v)) && _stricmp(v, "display") == 0) display_flags = ImGuiTabItemFlags_SetSelected;
             if (GetEnvironmentVariableA("EXVSOVERLAY_TEST_TAB", v, sizeof(v)) && _stricmp(v, "controls") == 0) controls_flags = ImGuiTabItemFlags_SetSelected;
             if (GetEnvironmentVariableA("EXVSOVERLAY_TEST_TAB", v, sizeof(v)) && _stricmp(v, "graphics") == 0) graphics_flags = ImGuiTabItemFlags_SetSelected;
             if (GetEnvironmentVariableA("EXVSOVERLAY_TEST_TAB", v, sizeof(v)) && _stricmp(v, "sound") == 0) sound_flags = ImGuiTabItemFlags_SetSelected;
+            if (GetEnvironmentVariableA("EXVSOVERLAY_TEST_TAB", v, sizeof(v)) && _stricmp(v, "netcode") == 0) netcode_flags = ImGuiTabItemFlags_SetSelected;
             if (GetEnvironmentVariableA("EXVSOVERLAY_TEST_TAB", v, sizeof(v)) && _stricmp(v, "about") == 0) about_flags = ImGuiTabItemFlags_SetSelected;
             if (GetEnvironmentVariableA("EXVSOVERLAY_TEST_TAB", v, sizeof(v)) && _stricmp(v, "training") == 0) training_flags = ImGuiTabItemFlags_SetSelected;
             if (GetEnvironmentVariableA("EXVSOVERLAY_TEST_RES", v, sizeof(v))) {
@@ -1893,6 +1906,7 @@ void menu_draw(UINT w, UINT h) {
                 if (ImGui::BeginTabItem("Sound", NULL, sound_flags)) { tab_sound(); ImGui::EndTabItem(); }
                 if (ImGui::BeginTabItem("Controls", NULL, controls_flags)) { tab_controls(); ImGui::EndTabItem(); }
                 if (ImGui::BeginTabItem("Training", NULL, training_flags)) { tab_training(); ImGui::EndTabItem(); }
+                if (ImGui::BeginTabItem("Netcode", NULL, netcode_flags)) { tab_netcode(); ImGui::EndTabItem(); }
                 if (ImGui::BeginTabItem("About", NULL, about_flags)) { tab_about(); ImGui::EndTabItem(); }
                 ImGui::EndTabBar();
             }
