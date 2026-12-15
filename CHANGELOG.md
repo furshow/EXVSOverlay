@@ -4,6 +4,8 @@ All notable changes to EXVS Overlay. The release workflow (.github/workflows/bui
 section of the released version as the release notes.
 
 ## [Unreleased]
+
+## [1.7.0] - 2026-12-15
 ### Menu
 - **The menu speaks your language**: English, Spanish, Simplified Chinese and Japanese, the one chosen in EXVS Launcher
   (EXVSLauncher.ini `Language`; with none chosen, the Windows language). Read when the game starts. Some technical status
@@ -30,6 +32,10 @@ section of the released version as the release notes.
 - **Fresher DirectInput sticks (off by default; Controls tab or `raw_input_pump=1`).** Sticks in DirectInput / PS
   mode reach the loader as window messages that waited for the game to handle them; now they are handed over right
   before each read. Idea from ServerOmega's exvs2-client ("RawInputPump"); own code.
+### Live
+- **Watch no longer stops about 10 seconds into the battle.** The Live Monitor ends a live that goes quiet, and the
+  overlay sent nothing while it waited for the Live Monitor to catch up at the start. It now keeps sending empty
+  frame messages 60 times a second, like a real cabinet. The log says why a live ended.
 
 ## [1.6.0] - 2026-12-13
 ### Menu
