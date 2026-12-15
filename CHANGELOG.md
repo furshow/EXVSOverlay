@@ -5,9 +5,17 @@ section of the released version as the release notes.
 
 ## [Unreleased]
 ### Menu
+- **The menu speaks your language**: English, Spanish, Simplified Chinese and Japanese, the one chosen in EXVS Launcher
+  (EXVSLauncher.ini `Language`; with none chosen, the Windows language). Read when the game starts. Some technical status
+  lines stay in English, and so does the log
 - **Netcode tab**: every online option moved out of About into its own tab, grouped as Input delay, Connection,
   Frame timing and input lag, Advanced: very low ping, Replays and Diagnostics. Same options and ini keys; About keeps
   the version, updates and credits
+### Online
+- **Fixed delay is now Minimum delay** (Netcode tab, same key `net_delay_fixed=N`, 2..12). It used to hold that
+  delay no matter what: 2 frames against a far rival froze the game for both. Now the delay never goes under N, but
+  the ping, late inputs or a rival's overlay can raise it, up to `net_delay_max`, and it comes back down to N when it
+  can. With N under 4 the battle starts at the game's 4 and goes down as the ping allows.
 
 ## [1.6.0] - 2026-12-13
 ### Menu

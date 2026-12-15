@@ -720,8 +720,8 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
             nd.stall = (int)GetPrivateProfileIntA("Overlay", "net_delay_stall", nd.stall, ini);
             nd.raise_frames = (int)GetPrivateProfileIntA("Overlay", "net_delay_raise", nd.raise_frames, ini);
             nd.lower_frames = (int)GetPrivateProfileIntA("Overlay", "net_delay_lower", nd.lower_frames, ini);
-            const int fixed = (int)GetPrivateProfileIntA("Overlay", "net_delay_fixed", 0, ini);   // > 0: one delay all battle
-            if (fixed > 0) { nd.enabled = true; nd.min = nd.max = fixed; }   // the game's ramp stays near it too
+            const int fixed = (int)GetPrivateProfileIntA("Overlay", "net_delay_fixed", 0, ini);   // > 0: the delay never goes under this
+            if (fixed > 0) { nd.enabled = true; nd.min = fixed; if (nd.max < fixed) nd.max = fixed; }   // the game's ramp stops there too
             nd_apply((uint8_t *)GetModuleHandleW(NULL), nd);
             NetV6Config v6;   // IPv6 path between overlays: first, so its hooks are the innermost
             v6.enabled = GetPrivateProfileIntA("Overlay", "net_ipv6", 1, ini) != 0;

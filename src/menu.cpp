@@ -21,6 +21,7 @@ void ov_set_vsync_off(bool on);   // overlay.cpp
 #include "netrescue.h"
 #include "desync.h"
 #include "framedata.h"
+#include "lang_ui.h"   // last: from here on ImGui:: translates the texts it shows
 
 static const int ARCADE_COUNT = 2;   // Card, Coin
 static XINPUT_GAMEPAD_ test_pad; static bool test_pad_set;   // EXVSOVERLAY_TEST_PAD="buttons,lx,ly,rx,ry,lt,rt"
@@ -69,7 +70,7 @@ struct Config {
     bool net_delay_ping = true;    // start / raise the delay from the measured ping (with net_delay)
     bool net_delay_agree = true;   // tell the rivals the delay this PC asks for, use the highest asked (applied at game start)
     bool net_ipv6 = true;          // IPv6 path to rivals with this overlay and IPv6 (applied at game start)
-    int net_delay_fixed = 0;       // > 0: this delay for the whole online battle (overrides the two above)
+    int net_delay_fixed = 0;       // > 0: the online delay never goes under this (turns the two above on)
     int net_rescue_ms = 0;         // > 0: a frame missing a rival's input reads the network again for up to N ms (game start)
     int net_delay_ultra_ms = 0;    // > 0: delay 1 while the ping stays under this (needs the rescue; game start)
     bool net_redundancy = false;   // repeat unacked inputs in each battle datagram (applied at game start)
@@ -592,6 +593,8 @@ static void apply_scale(UINT bb_height) {
     ImGui::GetIO().FontGlobalScale = s / FONT_RASTER;
 }
 
+static const char *key_name(int vk);
+
 void menu_setup_style(UINT bb_height) {
     ImGuiIO &io = ImGui::GetIO();
     char font[MAX_PATH]; GetWindowsDirectoryA(font, MAX_PATH); strcat(font, "\\Fonts\\segoeui.ttf");
@@ -599,6 +602,22 @@ void menu_setup_style(UINT bb_height) {
     if (GetFileAttributesA(font) == INVALID_FILE_ATTRIBUTES || !io.Fonts->AddFontFromFileTTF(font, FONT_PX * FONT_RASTER, &fc)) {
         ImFontConfig dc; dc.SizePixels = 13.0f * FONT_RASTER;
         io.Fonts->AddFontDefault(&dc);
+    }
+    if (lang_id() >= LANG_ZH) {   // Segoe UI has no Chinese / Japanese: add just the characters the menu uses from a Windows font
+        static const char *zh[] = { "msyh.ttc", "msyh.ttf", "simsun.ttc", "simhei.ttf" }, *ja[] = { "YuGothM.ttc", "meiryo.ttc", "YuGothR.ttc", "msgothic.ttc" };
+        static ImVector<ImWchar> ranges;   // the atlas reads it later
+        ImFontGlyphRangesBuilder gb;
+        for (int i = 0; i < lang_rows(); i++) gb.AddText(lang_row(i));
+        for (int vk = 1; vk < 255; vk++) gb.AddText(key_name(vk));   // Windows names some keys in its own language
+        ranges.clear(); gb.BuildRanges(&ranges);
+        ImFontConfig mc; mc.MergeMode = true; mc.OversampleH = 1;
+        bool ok = false;
+        for (int i = 0; i < 4 && !ok; i++) {
+            char p[MAX_PATH]; GetWindowsDirectoryA(p, MAX_PATH); strcat(p, "\\Fonts\\"); strcat(p, lang_id() == LANG_ZH ? zh[i] : ja[i]);
+            ok = GetFileAttributesA(p) != INVALID_FILE_ATTRIBUTES && io.Fonts->AddFontFromFileTTF(p, FONT_PX * FONT_RASTER * (lang_id() == LANG_JA ? 0.92f : 1.0f), &mc, ranges.Data);
+            if (ok) ov_log("menu font for this language: %s", p);
+        }
+        if (!ok) { ov_log("menu: no font for this language on this PC, the menu stays in English"); lang_use_english(); }
     }
 
     ImGuiStyle &s = base_style;
@@ -634,7 +653,8 @@ static const char *key_name(int vk) {
     UINT sc = MapVirtualKeyA((UINT)vk, MAPVK_VK_TO_VSC);
     bool ext = (vk >= VK_PRIOR && vk <= VK_HELP) || vk == VK_RCONTROL || vk == VK_RMENU || vk == VK_DIVIDE || vk == VK_NUMLOCK;
     LONG lp = (LONG)((sc << 16) | (ext ? (1 << 24) : 0));
-    if (!sc || !GetKeyNameTextA(lp, buf, sizeof(buf))) snprintf(buf, sizeof(buf), "Key 0x%02X", vk);
+    wchar_t w[32];
+    if (!sc || !GetKeyNameTextW(lp, w, 32) || !WideCharToMultiByte(CP_UTF8, 0, w, -1, buf, sizeof(buf), NULL, NULL)) snprintf(buf, sizeof(buf), tr("Key 0x%02X"), vk);
     return buf;
 }
 
@@ -656,7 +676,7 @@ static void hint(const char *text) {
     if (on_item || ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) {
         ImGui::BeginTooltip();
         ImGui::PushTextWrapPos(ImGui::GetFontSize() * 30.0f);
-        ImGui::TextUnformatted(text);
+        ImGui::TextUnformatted(lang_wrap(tr(text), ImGui::GetFontSize() * 30.0f));
         ImGui::PopTextWrapPos();
         ImGui::EndTooltip();
     }
@@ -715,7 +735,7 @@ static void movable_update(Movable &m, UINT w, UINT h) {
     ImDrawList *fg = ImGui::GetForegroundDrawList();
     ImU32 col = ImGui::GetColorU32(m.dragging ? ImVec4(1.0f, 0.75f, 0.3f, 1) : ImVec4(0.30f, 0.60f, 1.0f, 0.9f));
     fg->AddRect(ImVec2(p.x - 2, p.y - 2), ImVec2(p.x + s.x + 2, p.y + s.y + 2), col, 6, 0, 2);
-    const char *t = "Drag to move";
+    const char *t = tr("Drag to move");
     ImVec2 ts = ImGui::CalcTextSize(t);
     float ty = p.y - ts.y - 6 < 0 ? p.y + s.y + 4 : p.y - ts.y - 6;
     fg->AddRectFilled(ImVec2(p.x - 2, ty - 2), ImVec2(p.x + ts.x + 10, ty + ts.y + 2), ImGui::GetColorU32(ImVec4(0.05f, 0.07f, 0.12f, 0.9f)), 4);
@@ -750,11 +770,11 @@ static ImU32 fd_color(int c) {
 
 static void fd_summary_text(char *out, size_t n, const FdSummary *s) {
     if (!s || !s->valid) { snprintf(out, n, "-"); return; }
-    char adv[32] = "";
-    if (s->adv_known) snprintf(adv, sizeof(adv), "   On hit %+d", s->adv);
-    else if (s->hit && s->chained) snprintf(adv, sizeof(adv), "   (combo)");
-    if (s->hit) snprintf(out, n, "Startup %df   Total %df%s", s->startup, s->total, adv);
-    else snprintf(out, n, "Whiff   Total %df", s->total);
+    char adv[64] = "";
+    if (s->adv_known) snprintf(adv, sizeof(adv), tr("   On hit %+d"), s->adv);
+    else if (s->hit && s->chained) snprintf(adv, sizeof(adv), "%s", tr("   (combo)"));
+    if (s->hit) snprintf(out, n, tr("Startup %df   Total %df%s"), s->startup, s->total, adv);
+    else snprintf(out, n, tr("Whiff   Total %df"), s->total);
 }
 
 static void draw_frame_meter(UINT w, UINT h) {
@@ -779,7 +799,7 @@ static void draw_frame_meter(UINT w, UINT h) {
         int u = row ? fd_target() : fd_player();
         float y = y0 + row * (ch + line + 8 * k);
         char txt[160]; fd_summary_text(txt, sizeof(txt), fd_summary(row));
-        char label[200]; snprintf(label, sizeof(label), "%s %s   %s", row ? "TARGET" : "YOU", u >= 0 ? fd_unit_name(u) : "?", txt);
+        char label[200]; snprintf(label, sizeof(label), "%s %s   %s", tr(row ? "TARGET" : "YOU"), u >= 0 ? fd_unit_name(u) : "?", txt);
         dl->AddText(ImVec2(x0, y - line - 2 * k), IM_COL32(230, 236, 248, 255), label);
         for (int i = 0; i < N; i++) {
             int c = u >= 0 ? fd_cell(u, N - 1 - i) : FD_NONE;
@@ -908,7 +928,8 @@ static void draw_net_bar(UINT w, UINT h) {
         if (!live) ImGui::TextDisabled("Connection bar (shows in online battles)");
         const float bh = ImGui::GetTextLineHeight(), bw = bh * 0.22f, gap = bh * 0.12f;
         // the bars start in one column after the longest name
-        float name_w = ImGui::CalcTextSize("Player 8").x;
+        char p8[48]; snprintf(p8, sizeof(p8), tr("Player %d"), 8);
+        float name_w = ImGui::CalcTextSize(p8).x;
         for (int i = 0; i < net_links_n && live; i++) {
             char who[48];
             if (nn_name(net_links[i].ip, net_links[i].port, who, sizeof(who))) name_w = fmaxf(name_w, ImGui::CalcTextSize(who).x);
@@ -920,8 +941,8 @@ static void draw_net_bar(UINT w, UINT h) {
             const ImU32 on = bars >= 4 ? IM_COL32(64, 210, 96, 255) : bars == 3 ? IM_COL32(170, 220, 64, 255)
                            : bars == 2 ? IM_COL32(240, 190, 48, 255) : IM_COL32(236, 64, 64, 255);
             char who[48];
-            if (!nn_name(l.ip, l.port, who, sizeof(who)) || !who[0]) snprintf(who, sizeof(who), "Player %d", i + 1);
-            ImGui::TextUnformatted(who);
+            if (!nn_name(l.ip, l.port, who, sizeof(who)) || !who[0]) snprintf(who, sizeof(who), tr("Player %d"), i + 1);
+            ImGui::TextUnformatted(who, who + strlen(who));   // a name: never translated
             ImGui::SameLine(name_w);
             ImVec2 p = ImGui::GetCursorScreenPos();
             ImDrawList *dl = ImGui::GetWindowDrawList();
@@ -1086,7 +1107,7 @@ static void draw_arcade_overlay(UINT w, UINT h, const XINPUT_GAMEPAD_ *g) {
         };
         small(378, "BACK", b & 0x0020);
         small(470, "START", b & 0x0010);
-        if (!test_pad_set && active_pad < 0) label(P(DW / 2, DH - 18), "No controller connected", 20, text_c);
+        if (!test_pad_set && active_pad < 0) label(P(DW / 2, DH - 18), tr("No controller connected"), 20, text_c);
     }
     ImGui::End();
     ImGui::PopStyleVar(2);
@@ -1185,7 +1206,7 @@ static void draw_pad_overlay(UINT w, UINT h) {
             if (b & 0x0004) dl->AddRectFilled(P(cx - s * 3 + 3, cy - s + 3), P(cx - s, cy + s - 3), ImGui::GetColorU32(ImVec4(0.56f, 0.83f, 0.94f, a * 0.35f)), 4 * k);
             if (b & 0x0008) dl->AddRectFilled(P(cx + s, cy - s + 3), P(cx + s * 3 - 3, cy + s - 3), ImGui::GetColorU32(ImVec4(0.56f, 0.83f, 0.94f, a * 0.35f)), 4 * k);
         }
-        if (!test_pad_set && active_pad < 0) label(P(361, 160), "No controller connected", 22, text_c);
+        if (!test_pad_set && active_pad < 0) label(P(361, 160), tr("No controller connected"), 22, text_c);
     }
     ImGui::End();
     ImGui::PopStyleVar(2);
@@ -1202,7 +1223,7 @@ static void tab_info(UINT w, UINT h) {
     ImGui::Text("Output resolution: %u x %u", w, h);
     { UpStatus us; up_status(&us); if (us.active) ImGui::Text("Game renders at: %u x %u (upscaler on)", us.game_w, us.game_h); }
     ImGui::Text("GPU: %s", gpu_name);
-    ImGui::Text("Controller: %s", active_pad >= 0 ? "connected" : "none detected");
+    ImGui::Text("Controller: %s", tr(active_pad >= 0 ? "connected" : "none detected"));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1295,6 +1316,12 @@ static const WinOption WIN_OPTIONS[] = {
     { 25, 320, 240, "Window 320 x 240" },
 };
 static const int WIN_COUNT = sizeof(WIN_OPTIONS) / sizeof(WIN_OPTIONS[0]);
+static const char *win_label(int i) {   // "Window 1280 x 720": only the word changes with the language
+    static char b[64]; const char *l = WIN_OPTIONS[i].label;
+    if (strncmp(l, "Window ", 7) != 0) return l;
+    snprintf(b, sizeof(b), "%s%s", tr("Window "), l + 7);
+    return b;
+}
 static int win_saved = -1, win_selected = -1, win_saved_raw = -1;
 
 static void win_reload(void) {
@@ -1392,13 +1419,13 @@ static void tab_display(void) {
     }
     section("Window");
     UINT mw, mh; monitor_size(&mw, &mh);
-    const char *wprev = win_selected >= 0 ? WIN_OPTIONS[win_selected].label : "Other (set in the launcher)";
+    const char *wprev = win_selected >= 0 ? win_label(win_selected) : "Other (set in the launcher)";
     ImGui::SetNextItemWidth(260.0f * base_scale);
     if (ImGui::BeginCombo("Window size", wprev)) {
         for (int i = 0; i < WIN_COUNT; i++) {
             const WinOption &o = WIN_OPTIONS[i];
             if (o.w && mw && ((UINT)o.w > mw || (UINT)o.h > mh)) continue;   // bigger than the monitor
-            if (ImGui::Selectable(o.label, i == win_selected)) win_selected = i;
+            if (ImGui::Selectable(win_label(i), i == win_selected)) win_selected = i;
         }
         ImGui::EndCombo();
     }
@@ -1470,7 +1497,7 @@ static void tab_display(void) {
     if (hud_available()) {
         bool hide = hud_hidden();
         if (ImGui::Checkbox("Hide battle HUD", &hide)) hud_set_hidden(hide);
-        ImGui::Text("Hotkey: %s", rebinding && rebind_target == &cfg.hud_vk ? "press a key... (Esc cancels)" : key_name(cfg.hud_vk));
+        ImGui::Text("Hotkey: %s", rebinding && rebind_target == &cfg.hud_vk ? tr("press a key... (Esc cancels)") : key_name(cfg.hud_vk));
         ImGui::SameLine();
         if (!rebinding && ImGui::Button("Change key##hud")) start_rebind(&cfg.hud_vk);
         hint("Hides gauges, lock-on, messages and the result screens, for clean screenshots and videos. "
@@ -1568,7 +1595,7 @@ static void tab_graphics(void) {
 
 static void tab_controls(void) {
     section("Open / close the menu");
-    ImGui::Text("Keyboard: %s", rebinding && rebind_target == &cfg.toggle_vk ? "press a key... (Esc cancels)" : key_name(cfg.toggle_vk));
+    ImGui::Text("Keyboard: %s", rebinding && rebind_target == &cfg.toggle_vk ? tr("press a key... (Esc cancels)") : key_name(cfg.toggle_vk));
     ImGui::SameLine();
     if (!rebinding && ImGui::Button("Change key")) start_rebind(&cfg.toggle_vk);
     ImGui::Checkbox("Controller: hold Back + Start (half a second)", &cfg.pad_toggle);
@@ -1581,7 +1608,7 @@ static void tab_controls(void) {
             ImGui::TableNextColumn();
             ImGui::AlignTextToFramePadding();
             char kn[64]; snprintf(kn, sizeof(kn), "%s", key_name(arcade_vk(s)));
-            ImGui::Text("%s  (key %s)", ARCADE[s].name, kn);
+            ImGui::Text("%s  (key %s)", tr(ARCADE[s].name), kn);
             ImGui::TableNextColumn();
             ImGui::AlignTextToFramePadding();
             if (capture_slot == s) ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), "Press a button...");
@@ -1639,7 +1666,7 @@ static void updates_section(void) {
     }
     bool busy = u.state == UPD_CHECKING || u.state == UPD_DOWNLOADING;
     if (u.can_install && (u.state == UPD_AVAILABLE || u.state == UPD_FAILED)) {
-        char lbl[64]; snprintf(lbl, sizeof(lbl), "Download and install %s", u.version);
+        char lbl[64]; snprintf(lbl, sizeof(lbl), tr("Download and install %s"), u.version);
         if (ImGui::Button(lbl)) upd_install();
         ImGui::SameLine();
     }
@@ -1654,7 +1681,7 @@ static void updates_section(void) {
         ImGui::EndDisabled();
     }
     if (ImGui::Checkbox("Check for updates when the game starts", &cfg.auto_update)) save_config();
-    char h[200]; snprintf(h, sizeof(h), "Updates come from github.com/%s (releases). EXVS Launcher also keeps the overlay up to date.", u.repo);
+    char h[400]; snprintf(h, sizeof(h), tr("Updates come from github.com/%s (releases). EXVS Launcher also keeps the overlay up to date."), u.repo);
     hint(h);
 }
 
@@ -1697,7 +1724,7 @@ static void tab_training(void) {
 static void tab_netcode(void) {
     ImGui::TextDisabled("Online battles only. Options marked \"next game start\" apply after restarting the game.");
     section_hint("Input delay", "How many frames ahead your inputs are sent. More delay = fewer freezes on a far or unsteady "
-                 "connection; less delay = a quicker feel. The adaptive options pick it from the ping; fixed delay keeps one value.");
+                 "connection; less delay = a quicker feel. The adaptive options pick it from the ping; minimum delay sets how low it may go.");
     if (ImGui::Checkbox("Adaptive input delay (next game start)", &cfg.net_delay)) save_config();
     hint("The game already raises the online delay when frames freeze, but slowly, and it never goes back down below 6. "
          "This makes it react sooner (the game's own lowering rarely fires; \"Delay from ping\" brings it back down). Only numbers of the game's "
@@ -1716,14 +1743,14 @@ static void tab_netcode(void) {
          "rival at 5, the rival keeps waiting for you. With this on, each PC tells the others the delay its ping asks for, "
          "inside the game's own pings, and all use the highest. Rivals without this overlay just don't take part.");
     bool fixed_on = cfg.net_delay_fixed > 0;
-    if (ImGui::Checkbox("Fixed delay (next game start)", &fixed_on)) { cfg.net_delay_fixed = fixed_on ? 6 : 0; save_config(); }
+    if (ImGui::Checkbox("Minimum delay (next game start)", &fixed_on)) { cfg.net_delay_fixed = fixed_on ? 6 : 0; save_config(); }
     if (fixed_on) {
         ImGui::SameLine(); ImGui::SetNextItemWidth(160);
         if (ImGui::SliderInt("frames##fixed_delay", &cfg.net_delay_fixed, 2, 12, "%d", ImGuiSliderFlags_AlwaysClamp)) save_config();
     }
-    hint("Always the same online delay, the whole battle (6 = 100 ms): nothing raises or lowers it, so it always feels "
-         "the same. In place of adaptive delay and delay from ping. Too low for the ping and the game freezes often while it waits for "
-         "the rival's inputs (~200 ms of ping needs 9); for far rivals the adaptive delay is better.");
+    hint("The online delay never goes under this (6 = 100 ms), so every battle the ping allows feels the same. When the ping, late "
+         "inputs or a rival need more, it still goes up and comes back down later, so a low number can't freeze the game for both "
+         "of you. Works with adaptive delay and delay from ping, even if they are off above. In place of delay 1.");
     section_hint("Connection", "How the battle traffic travels between the PCs, and how this PC sends its inputs.");
     if (ImGui::Checkbox("Connection bar in online battles", &cfg.show_net)) save_config();
     movable_combo("Position##net", mv_net);
@@ -1802,7 +1829,7 @@ static void tab_netcode(void) {
          "can offer them. A replay holds the names and chip ids of its players, and anybody who can open that page can download it.");
     if (replay_upload_count()) ImGui::Text("Sent this session: %d", replay_upload_count());
     section_hint("Diagnostics", "Status and tools for testers. The desync finder only reads and logs: nothing in the battle changes.");
-    ImGui::TextWrapped("Online sync fix (Intel / AMD): %s", det_status());
+    ImGui::TextWrapped("Online sync fix (Intel / AMD): %s", tr(det_status()));
     if (ImGui::Checkbox("Desync finder (testers, next game start)", &cfg.desync_finder)) save_config();
     hint("With delay from ping on: every battle frame this PC reads the state of each unit (position, HP, action...) and "
          "compares it with the rivals' overlays that have this on too. If both PCs stop seeing the same battle, the log says "
@@ -1912,7 +1939,7 @@ void menu_draw(UINT w, UINT h) {
             }
         }
         ImGui::EndChild();
-        char close_label[96]; snprintf(close_label, sizeof(close_label), "Close  (%s)", key_name(cfg.toggle_vk));
+        char close_label[96]; snprintf(close_label, sizeof(close_label), tr("Close  (%s)"), key_name(cfg.toggle_vk));
         float cw = cfg.menu_x >= 0 ? ImGui::GetContentRegionAvail().x - 160.0f * s : -1;
         if (ImGui::Button(close_label, ImVec2(cw, 0))) open = false;
         if (cfg.menu_x >= 0) { ImGui::SameLine(); if (ImGui::Button("Center menu", ImVec2(-1, 0))) { cfg.menu_x = cfg.menu_y = -1; save_config(); } }
