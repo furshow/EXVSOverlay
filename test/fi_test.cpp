@@ -130,12 +130,26 @@ int main(int argc, char **argv) {
         check(g.bRightTrigger == 200, "tap: the trigger tap too");
         memset(&g, 0, sizeof(g)); fi_tap_apply(0, &g);
         check(g.wButtons == 0 && g.bRightTrigger == 0, "tap: only once");
-        g_pad.wButtons = 0x2000; Sleep(5);
-        g = g_pad; fi_tap_apply(0, &g);
-        check(g.wButtons == 0x2000, "tap: a held button stays as is");
-        g_pad.wButtons = 0; Sleep(5);
-        g = g_pad; fi_tap_apply(0, &g);
-        check(g.wButtons == 0, "tap: a release after the game saw it held is not repeated");
+        int late = 0, lost = 0;
+        for (int n = 0; n < 20; n++) {   // held over 3 game reads, polled while held, let go: the next read sees it up
+            g_pad.wButtons = 0x2000; g_pad.bRightTrigger = 255;
+            for (int f = 0; f < 3; f++) { Sleep(5); g = g_pad; fi_tap_apply(0, &g); if (g.wButtons != 0x2000 || g.bRightTrigger != 255) lost++; }
+            Sleep(5);
+            g_pad.wButtons = 0; g_pad.bRightTrigger = 0; Sleep(n % 3);
+            g = g_pad; fi_tap_apply(0, &g);
+            if (g.wButtons || g.bRightTrigger) late++;
+            Sleep(5);
+        }
+        check(lost == 0, "tap: a held button / trigger stays as is");
+        check(late == 0, "tap: a release after the game saw it held reaches the very next read");
+        int kept = 0;
+        for (int n = 0; n < 20; n++) {   // a tap while another button is held: only the new one is added
+            g_pad.wButtons = 0x2000; Sleep(5); g = g_pad; fi_tap_apply(0, &g);
+            g_pad.wButtons = 0x3000; Sleep(5); g_pad.wButtons = 0; Sleep(5);
+            g = g_pad; fi_tap_apply(0, &g);
+            if (g.wButtons == 0x1000) kept++;
+        }
+        check(kept == 20, "tap: a tap during a held button is kept, the held one's release isn't delayed");
         printf("  status: %s\n", fi_status());
     }
     return bad ? 1 : 0;

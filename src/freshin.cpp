@@ -3,8 +3,9 @@
 //  tap_latch=1: an XInput button tap shorter than one frame is kept for the game's next read. The game reads the
 //    pad once per frame (exe 0x292330 -> XInputGetState, through bngrw.dll's detour 0x4c350 to our export when the
 //    loader is in xinput-native mode). A press and release that both fall between two reads was never seen. A
-//    thread reads the real pad every 1 ms (only slots the game read in the last 3 s) and remembers every button
-//    seen down and the highest trigger; the game's next read gets them added, then they are cleared.
+//    thread reads the real pad every 1 ms (only slots the game read in the last 3 s) and remembers every NEW press
+//    (up before, down now) and the highest trigger of a new pull; the game's next read gets them added, then they are cleared. A button already held is not remembered: its release
+//    would reach the game one frame late.
 //
 //  jvs_fresh_input=1: the stick / keyboard (JVS through wajvio.dll and bngrw.dll's emulated serial port) is
 //    sampled at the start of the frame, not at the end of the one before. Per frame the game (exe 0x22ad70) does
@@ -35,8 +36,10 @@ static FreshInputConfig g_cfg;
 // ---------------------------------------------------------------------------------------------
 struct TapSlot {
     SRWLOCK lock;
-    WORD down;              // buttons seen down since the game's last read
-    BYTE lt, rt;            // highest triggers since then
+    WORD down;              // buttons pressed (up -> down) since the game's last read
+    BYTE lt, rt;            // highest triggers since then, only if the trigger was pulled (under 30 -> 30+) since then
+    WORD prev;              // buttons down in the poll thread's last read, or already given to the game
+    BYTE plt, prt;          // same for the triggers
     volatile ULONGLONG read_tick;   // last game read (GetTickCount64), 0 = never
 };
 static TapSlot g_tap[4] = { { SRWLOCK_INIT }, { SRWLOCK_INIT }, { SRWLOCK_INIT }, { SRWLOCK_INIT } };
@@ -58,9 +61,12 @@ static DWORD WINAPI tap_thread(LPVOID) {
             if (ov_real_xinput_get_state(i, &s) != ERROR_SUCCESS) continue;
             InterlockedIncrement(&g_tap_polls);
             AcquireSRWLockExclusive(&g_tap[i].lock);
-            g_tap[i].down |= s.Gamepad.wButtons;
-            if (s.Gamepad.bLeftTrigger > g_tap[i].lt) g_tap[i].lt = s.Gamepad.bLeftTrigger;
-            if (s.Gamepad.bRightTrigger > g_tap[i].rt) g_tap[i].rt = s.Gamepad.bRightTrigger;
+            TapSlot &p = g_tap[i];
+            const BYTE lt = s.Gamepad.bLeftTrigger, rt = s.Gamepad.bRightTrigger;
+            p.down |= (WORD)(s.Gamepad.wButtons & ~p.prev);
+            if ((p.lt || (lt >= 30 && p.plt < 30)) && lt > p.lt) p.lt = lt;
+            if ((p.rt || (rt >= 30 && p.prt < 30)) && rt > p.rt) p.rt = rt;
+            p.prev = s.Gamepad.wButtons; p.plt = lt; p.prt = rt;
             ReleaseSRWLockExclusive(&g_tap[i].lock);
         }
         if (timer) {
@@ -81,6 +87,9 @@ void fi_tap_apply(DWORD i, XINPUT_GAMEPAD_ *g) {
     }
     t.read_tick = GetTickCount64();
     AcquireSRWLockExclusive(&t.lock);
+    t.prev |= g->wButtons;   // the game sees these now: not a new press for the poll thread
+    if (g->bLeftTrigger > t.plt) t.plt = g->bLeftTrigger;
+    if (g->bRightTrigger > t.prt) t.prt = g->bRightTrigger;
     WORD extra = (WORD)(t.down & ~g->wButtons);
     g->wButtons |= t.down;
     bool trig = false;
