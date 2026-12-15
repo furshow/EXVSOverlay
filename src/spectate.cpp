@@ -597,6 +597,19 @@ void helper_main(const std::string &url, const std::string &lmip, int lmport, DW
     // The Live Monitor plays behind the clock (its screens before the battle, hitches: ~11 s by the end of 3.5 min)
     // and ends the battle by itself ~5 s after the frame that carries the end arrives, played or not (2026-12-09: cut
     // with 11 s left). So frames also wait for what it shows: never more than 2 s ahead of its played frame.
+    // While frames wait, the Live Monitor must not stop hearing from the cabinet: it ends a live that goes quiet (its
+    // screens before the battle already leave it ~2-10 s of frames, all of them waited for: cut ~10 s in, 2026-12-14).
+    // A real cabinet without new frames keeps sending 601 at 60 per second with 0 frames in it (+0x24 = how many frames
+    // the message has, +0x1C = the first one, always the one after the last sent: 0x14076AEB0). So does idle601().
+    std::vector<uint8_t> last601; uint32_t expect = 0, idles = 0; ULONGLONG at601 = 0, quiet_max = 0, idle_from = 0;
+    auto idle601 = [&] {
+        std::vector<uint8_t> m = last601;
+        const uint32_t none = 0, no_end = 0x7FFFFFFF;
+        memcpy(&m[0x1C], &expect, 4); memcpy(&m[0x20], &no_end, 4); memcpy(&m[0x24], &none, 4);
+        memset(&m[0x28], 0, 24);   // 3 frames x 4 input masks
+        r.send(CH_GAME, m);
+        idles++;
+    };
     LmFrame lf; lf.open(lmpid);
     uint32_t lm_play = 0, lm_have = 0, sent_fno = 0; ULONGLONG lm_read = 0; bool lm_ok = false;
     for (;;) {
@@ -645,7 +658,14 @@ void helper_main(const std::string &url, const std::string &lmip, int lmport, DW
             if (!due) break;
             r.send(CH_GAME, x.msg);
             if (x.msg.size() >= 0x20) sent_fno = rd32(&x.msg[0x1C]);
+            if (x.msg.size() >= 0x40) { last601 = x.msg; expect = sent_fno + rd32(&x.msg[0x24]); }
+            if (at601 && now - at601 > quiet_max) quiet_max = now - at601;
+            at601 = now;
             next++; sent++;
+        }
+        if (!sent && !last601.empty() && now - at601 >= 16 && r.unacked.size() < 400 && !(ended && next >= have)) {
+            if (now - at601 > quiet_max) quiet_max = now - at601;
+            idle601(); at601 = now;
         }
         // starved (the download is behind): hold the frame clock so the game isn't sent a burst of late frames
         if (frames_on && next >= have && !ended && fclock && prev_now) fclock += now - prev_now;
@@ -696,7 +716,13 @@ void helper_main(const std::string &url, const std::string &lmip, int lmport, DW
         status("done", "the battle ended");
         ov_log("spectate helper: live done (Live Monitor at frame %u)", lm_frame);
     } else if (!lm_alive(lmproc)) {
+        ov_log("spectate helper: the Live Monitor was closed at frame %u (sent up to %u, %u empty messages, longest silence %llu ms)",
+               lm_play, sent_fno, idles, (unsigned long long)quiet_max);
         status("stopped", "the Live Monitor was closed");
+    } else if (r.closed) {
+        ov_log("spectate helper: the Live Monitor ended the live at frame %u (sent up to %u, %u empty messages, longest silence %llu ms)",
+               lm_play, sent_fno, idles, (unsigned long long)quiet_max);
+        status("error", "the Live Monitor ended the live at frame %u", lm_play);
     }
     if (lf.h) CloseHandle(lf.h);
     closesocket(r.s);
