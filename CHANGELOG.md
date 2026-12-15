@@ -5,6 +5,38 @@ section of the released version as the release notes.
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-15
+### Menu
+- **The menu speaks your language**: English, Spanish, Simplified Chinese and Japanese, the one chosen in EXVS Launcher
+  (EXVSLauncher.ini `Language`; with none chosen, the Windows language). Read when the game starts. Some technical status
+  lines stay in English, and so does the log
+- **Netcode tab**: every online option moved out of About into its own tab, grouped as Input delay, Connection,
+  Frame timing and input lag, Advanced: very low ping, Replays and Diagnostics. Same options and ini keys; About keeps
+  the version, updates and credits
+### Online
+- **Fixed delay is now Minimum delay** (Netcode tab, same key `net_delay_fixed=N`, 2..12). It used to hold that
+  delay no matter what: 2 frames against a far rival froze the game for both. Now the delay never goes under N, but
+  the ping, late inputs or a rival's overlay can raise it, up to `net_delay_max`, and it comes back down to N when it
+  can. With N under 4 the battle starts at the game's 4 and goes down as the ping allows.
+### Controls
+- **Keep very short taps (off by default; Controls tab or `tap_latch=1`).** The game reads an Xbox-style controller
+  once per frame, so a button tapped and released between two reads (a quick tap, a fast double press) never reached
+  it. The overlay now checks the controller every 1 ms while the game reads it, and the game's next read gets every
+  button that was pressed since the last one (and the highest trigger), once. Idea from ServerOmega's exvs2-client
+  ("TapLatch"); own code.
+- **Fresher stick and keyboard reads (off by default; Controls tab or `jvs_fresh_input=1`).** Arcade sticks and the
+  keyboard reach the game through the loader's emulated arcade I/O board: each frame the game used the buttons read
+  at the end of the previous frame. Now they are read again right when the frame starts, about one frame less input
+  lag. If that extra read is ever slow (3 in a row or 10 in all over 3 ms) it turns itself off. The log says every
+  60 s how long it took. Idea from ServerOmega's exvs2-client ("JvsFreshInput"); own code.
+- **Fresher DirectInput sticks (off by default; Controls tab or `raw_input_pump=1`).** Sticks in DirectInput / PS
+  mode reach the loader as window messages that waited for the game to handle them; now they are handed over right
+  before each read. Idea from ServerOmega's exvs2-client ("RawInputPump"); own code.
+### Live
+- **Watch no longer stops about 10 seconds into the battle.** The Live Monitor ends a live that goes quiet, and the
+  overlay sent nothing while it waited for the Live Monitor to catch up at the start. It now keeps sending empty
+  frame messages 60 times a second, like a real cabinet. The log says why a live ended.
+
 ## [1.6.0] - 2026-12-13
 ### Menu
 - **Shorter menu**: the long explanation under each option is now a small **(?)** next to it; the text shows when

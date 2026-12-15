@@ -28,6 +28,7 @@
 #include "framepacer.h"
 #include "lowlat.h"
 #include "netrescue.h"
+#include "freshin.h"
 #include "desync.h"
 #include "netping.h"
 #include "netreport.h"
@@ -105,6 +106,7 @@ static bool split_slot(DWORD *i) {
 __declspec(dllexport) DWORD WINAPI XInputGetState(DWORD i, XINPUT_STATE_ *s) {
     if (!split_slot(&i)) return ERROR_DEVICE_NOT_CONNECTED;
     DWORD r = ov_real_xinput_get_state(i, s);
+    if (r == ERROR_SUCCESS && s) fi_tap_apply(i, &s->Gamepad);   // taps shorter than a frame (tap_latch)
     // While the menu is open the game sees an idle controller; the card button can be hidden too.
     if (r == ERROR_SUCCESS && s) menu_filter_gamepad(&s->Gamepad);
     return r;
@@ -720,8 +722,8 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
             nd.stall = (int)GetPrivateProfileIntA("Overlay", "net_delay_stall", nd.stall, ini);
             nd.raise_frames = (int)GetPrivateProfileIntA("Overlay", "net_delay_raise", nd.raise_frames, ini);
             nd.lower_frames = (int)GetPrivateProfileIntA("Overlay", "net_delay_lower", nd.lower_frames, ini);
-            const int fixed = (int)GetPrivateProfileIntA("Overlay", "net_delay_fixed", 0, ini);   // > 0: one delay all battle
-            if (fixed > 0) { nd.enabled = true; nd.min = nd.max = fixed; }   // the game's ramp stays near it too
+            const int fixed = (int)GetPrivateProfileIntA("Overlay", "net_delay_fixed", 0, ini);   // > 0: the delay never goes under this
+            if (fixed > 0) { nd.enabled = true; nd.min = fixed; if (nd.max < fixed) nd.max = fixed; }   // the game's ramp stops there too
             nd_apply((uint8_t *)GetModuleHandleW(NULL), nd);
             NetV6Config v6;   // IPv6 path between overlays: first, so its hooks are the innermost
             v6.enabled = GetPrivateProfileIntA("Overlay", "net_ipv6", 1, ini) != 0;
@@ -772,6 +774,13 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
         ov_set_vsync_off(GetPrivateProfileIntA("Overlay", "vsync_off", 0, ini) != 0);   // Present sync 0 (menu disabled too)
         ll_early_init(GetPrivateProfileIntA("Overlay", "low_latency", 1, ini) != 0,   // swap chain latency 1, before it is created
                       GetPrivateProfileIntA("Overlay", "vsync_off", 0, ini) != 0);
+        {   // fresher input (menu disabled too): taps shorter than a frame, stick sampled at the frame start
+            FreshInputConfig fi;
+            fi.tap_latch = GetPrivateProfileIntA("Overlay", "tap_latch", 0, ini) != 0;
+            fi.jvs_fresh = GetPrivateProfileIntA("Overlay", "jvs_fresh_input", 0, ini) != 0;
+            fi.raw_input_pump = GetPrivateProfileIntA("Overlay", "raw_input_pump", 0, ini) != 0;
+            fi_init(fi);
+        }
         if (GetPrivateProfileIntA("Overlay", "net_trace", 0, ini)) nettrace_init();   // read-only traffic trace
         live_patch_init(GetPrivateProfileIntA("Overlay", "live_broadcast", 0, ini) != 0);   // spectating (menu disabled too)
 

@@ -7,7 +7,7 @@ struct NetPingConfig {
     int max = 12;        // never above this (net_delay_max)
     int min = 2;         // never lowers below this (net_delay_min; the game starts at 4, the ping can take it down)
     int extra_ms = 8;    // net_delay_ping_ms: safety margin added to half the ping
-    int fixed = 0;       // net_delay_fixed: > 0 = this delay for the whole online battle (2..12), nothing changes it
+    int fixed = 0;       // net_delay_fixed: > 0 = the delay never goes under this (2..12); the ping or a rival can raise it
     bool agree = true;   // net_delay_agree: tell the rivals what delay this PC asks for and use the highest asked
     int jitter_pct = 100; // net_delay_jitter: % of the ping's spread ((p95 - p50) / 2) added to the margin, 0 = off
     bool subframe = false; // net_subframe_sync: time the rivals' battle clocks through the pings, nudge the frame pacer

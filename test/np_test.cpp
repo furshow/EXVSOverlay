@@ -55,10 +55,10 @@ int main(int argc, char **argv) {
     WSADATA w; WSAStartup(MAKEWORD(2, 2), &w);
     NetPingConfig off;
     check(np_apply_ex((uint8_t *)GetModuleHandleW(NULL), exe, off) == ND_OFF && memcmp(site0, exe + 0xDD5E03, 5) == 0, "disabled: nothing hooked");
-    const bool fixed = argc > 2 && strcmp(argv[2], "fixed") == 0;   // np_test.exe <exe> fixed: the fixed-delay mode
+    const bool fixed = argc > 2 && strcmp(argv[2], "fixed") == 0;   // np_test.exe <exe> fixed: the minimum delay (~20 s)
     const bool ultra = argc > 2 && strcmp(argv[2], "ultra") == 0;   // np_test.exe <exe> ultra: delay 1 (~45 s)
     const bool phase = argc > 2 && strcmp(argv[2], "phase") == 0;   // np_test.exe <exe> phase: sub-frame sync (~15 s)
-    NetPingConfig c; c.enabled = true; c.max = 6; c.extra_ms = 8; if (fixed) c.fixed = 7; if (ultra) c.ultra_ms = 26; if (phase) c.subframe = true;
+    NetPingConfig c; c.enabled = true; c.max = 6; c.extra_ms = 8; if (fixed) { c.fixed = 7; c.max = 9; c.ultra_ms = 26; } if (ultra) c.ultra_ms = 26; if (phase) c.subframe = true;
     check(np_apply_ex((uint8_t *)GetModuleHandleW(NULL), exe, c) == ND_ON, "applies on this exe");
     uint8_t *site = exe + 0xDD5E03;
     uint8_t *stub = site + 5 + *(int32_t *)(site + 1);
@@ -93,22 +93,47 @@ int main(int argc, char **argv) {
             fl = sizeof(from); recvfrom(a, rx, sizeof(rx), 0, (sockaddr *)&from, &fl);
         }
     };
-    if (fixed) {   // net_delay_fixed=7: 7 from the first moving frame (above max 6, no ping needed), put back when moved
-        frame++; step((void **)&holder);
-        check(u32(pad, 4) == 7, "fixed: 4 -> 7 when the battle frames move, no ping needed, above net_delay_max");
-        u32(pad, 4) = 9; frame++; step((void **)&holder);
-        check(u32(pad, 4) == 7, "fixed: the game's ramp raised it to 9, back to 7");
-        u32(pad, 4) = 5; frame++; step((void **)&holder);
-        check(u32(pad, 4) == 7, "fixed: the game's ramp lowered it to 5, back to 7");
-        u32(pad, 4) = 9; pad.b[0xC4] = 1; frame++; step((void **)&holder);
-        check(u32(pad, 4) == 7, "fixed: LAN / In Store battle (game's raise locked, +0xC4 set): still 7");
-        pad.b[0xC4] = 0; frame++; step((void **)&holder);
-        check(u32(pad, 4) == 7, "fixed: lock clear, still 7");
-        for (int i = 0; i < 20; i++) { pings(1, 0); frame++; step((void **)&holder); Sleep(10); }
-        check(u32(pad, 4) == 7, "fixed: LAN pings don't lower it");
-        static FakePad off1; off1 = pad; u32(off1, 4) = 4; *(uint64_t *)(off1.b + 0x28) = 1; holder = &off1;
+    if (fixed) {   // net_delay_fixed=7, max 9: never under 7, above it as usual
+        auto fresh = [&](FakePad &p, uint32_t d) { p = pad; u32(p, 4) = d; p.b[0xC4] = 0; holder = &p; step((void **)&holder); frame++; step((void **)&holder); };
+        static FakePad f1, f2, f3, f4, off1;
+        fresh(f1, 4);
+        check(u32(f1, 4) == 7, "minimum: 4 -> 7 when the battle frames move, no ping needed");
+        u32(f1, 4) = 5; frame++; step((void **)&holder);
+        check(u32(f1, 4) == 7, "minimum: the game's ramp lowered it to 5, back to 7");
+        u32(f1, 4) = 8; frame++; step((void **)&holder);
+        check(u32(f1, 4) == 8, "minimum: the game's ramp raised it to 8 (late inputs), left there");
+        u32(f1, 4) = 4; f1.b[0xC4] = 1; frame++; step((void **)&holder);
+        check(u32(f1, 4) == 7, "minimum: LAN / In Store battle (game's raise locked, +0xC4 set): 7 too");
+        fresh(f2, 9);
+        for (int i = 0; i < 700; i++) { pings(1, 0); frame++; step((void **)&holder); Sleep(10); }
+        check(u32(f2, 4) == 7, "minimum: LAN pings bring 9 down to 7 and not under");
+        {   // what we tell the rivals, and a rival that asks for 9
+            uint8_t d[64]; char rx[256]; sockaddr_in from; int fl = sizeof(from);
+            k++; int n = input(d, (uint32_t)k); n += ping(d + n, k, true);
+            sendto(a, (const char *)d, n, 0, (sockaddr *)&sb, sizeof(sb));
+            int r = recvfrom(b, rx, sizeof(rx), 0, (sockaddr *)&from, &fl);
+            check(r == 52 && (uint8_t)rx[28 + 17] == 'X' && rx[28 + 20] == 7, "minimum: the ping asks 2, the rivals are told 7");
+            auto raw_sendto = (int (WSAAPI *)(SOCKET, const char *, int, int, const sockaddr *, int))GetProcAddress(GetModuleHandleA("ws2_32.dll"), "sendto");
+            fresh(f3, 4);
+            Sleep(1100); pings(12, 5);
+            uint8_t ans[24]; ping(ans, k, false);
+            ans[17] = 'X'; ans[18] = 'D'; ans[19] = 1; ans[20] = 9; ans[21] = 0; ans[22] = 0;
+            uint8_t x = 0xA5; for (int i = 17; i < 23; i++) x = (uint8_t)((x ^ ans[i]) * 31 + 7); ans[23] = x;
+            raw_sendto(b, (const char *)ans, 24, 0, (sockaddr *)&sa, sizeof(sa));
+            fl = sizeof(from); recvfrom(a, rx, sizeof(rx), 0, (sockaddr *)&from, &fl);
+            for (int i = 0; i < 40; i++) { frame++; step((void **)&holder); Sleep(10); }
+            check(u32(f3, 4) == 9, "minimum: a rival asks 9 -> raised to 9");
+        }
+        Sleep(2100);   // the rival's ask is old now
+        fresh(f4, 4);
+        Sleep(1100); pings(12, 230);
+        int f = 0, pe = 0; double p5, p9; np_target(&f, &p5, &p9, &pe);
+        for (int i = 0; i < 10; i++) { frame++; step((void **)&holder); }
+        printf("  far ping: p50 %.0f ms asks %d, delay %u\n", p5, f, u32(f4, 4));
+        check(f >= 8 && u32(f4, 4) == (uint32_t)(f < 9 ? f : 9), "minimum: a far ping raises it over 7 (up to net_delay_max)");
+        off1 = pad; u32(off1, 4) = 4; *(uint64_t *)(off1.b + 0x28) = 1; holder = &off1;
         for (int i = 0; i < 5; i++) { frame++; step((void **)&holder); }
-        check(u32(off1, 4) == 4, "fixed: offline (no rival PC) not touched");
+        check(u32(off1, 4) == 4, "minimum: offline (no rival PC) not touched");
         printf("status: %s\n", np_status());
         printf("%s\n", bad ? "FAILED" : "ALL PASS");
         return bad;

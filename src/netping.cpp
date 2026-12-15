@@ -562,20 +562,18 @@ void np_tick(void **holder) {
     // stuck at 4 (the debug keyDelay start is skipped by netdelay.cpp), net_delay_fixed ignored, no ping timed, 38%
     // frozen frames over EasyTier. Inputs are frame-tagged, so setting the delay here is as safe as in any battle; with
     // the game's raise locked, this is the only thing that adapts it.
-    if (g_cfg.fixed) {                            // fixed delay: set it at the start, put it back if the game's ramp moves it
-        if ((int)delay != g_cfg.fixed) {
-            ov_log("net delay fixed: %u -> %d (%s)", delay, g_cfg.fixed, now - g_t0 < g_freq.QuadPart * 2 ? "battle start" : "the game's ramp moved it");
-            delay = (uint32_t)g_cfg.fixed; g_last_delay = delay;
-            if (delay < g_win.lo) g_win.lo = delay;
-            if (delay > g_win.hi) g_win.hi = delay;
-        }
-        return;
+    // minimum delay (net_delay_fixed; up to 1.6.0 it was the delay no matter what, so 2 on a far ping froze both PCs):
+    // up to it at the battle start, and back to it if the game's ramp goes under. Above it everything goes as usual.
+    if ((int)delay < g_cfg.fixed) {
+        ov_log("net delay minimum: %u -> %d (%s)", delay, g_cfg.fixed, now - g_t0 < g_freq.QuadPart * 2 ? "battle start" : "the game's ramp went under it");
+        delay = (uint32_t)g_cfg.fixed; g_last_delay = delay; g_last_change = now; g_ceded = false;
+        if (delay > g_win.hi) g_win.hi = delay;
     }
     if (!g_last_target_t || now - g_last_target_t >= g_freq.QuadPart / 4) {
         g_last_target_t = now;
         g_have = np_target(&g_own, &g_p50, &g_p90, &g_peers_n);
         if (g_have) {   // agreed delay: what this PC asks for goes out in its pings; the highest asked is the target
-            InterlockedExchange(&g_want, g_own);
+            InterlockedExchange(&g_want, g_own > g_cfg.fixed ? g_own : g_cfg.fixed);
             const int pw = g_cfg.agree ? peers_want(now, &g_peer_n) : 0;
             if (pw > g_own && g_peer_want != pw) ov_log("net delay agreed: a rival PC asks %d, this PC's ping %d", pw, g_own);
             g_peer_want = pw;
@@ -691,6 +689,10 @@ int np_apply_ex(uint8_t *iat_base, uint8_t *base, const NetPingConfig &in) {
     if (g_cfg.min < 1) g_cfg.min = 1; if (g_cfg.min > g_cfg.max) g_cfg.min = g_cfg.max;
     if (g_cfg.jitter_pct < 0) g_cfg.jitter_pct = 0; if (g_cfg.jitter_pct > 300) g_cfg.jitter_pct = 300;
     if (g_cfg.fixed < 0) g_cfg.fixed = 0; if (g_cfg.fixed == 1) g_cfg.fixed = 2; if (g_cfg.fixed > 12) g_cfg.fixed = 12;
+    if (g_cfg.fixed) {   // a minimum: the lowering stops there, no delay 1
+        g_cfg.min = g_cfg.fixed; if (g_cfg.max < g_cfg.fixed) g_cfg.max = g_cfg.fixed;
+        g_cfg.ultra_ms = 0;
+    }
     if (g_cfg.ultra_ms < 0) g_cfg.ultra_ms = 0; if (g_cfg.ultra_ms > 50) g_cfg.ultra_ms = 50;
     if (g_cfg.ultra_ms && g_cfg.min > 2) { ov_log("net ping delay: net_delay_ultra_ms=%d set, but net_delay_min is %d (needs 2 or less): no delay 1", g_cfg.ultra_ms, g_cfg.min); g_cfg.ultra_ms = 0; }
     const DWORD image = image_size(base);
@@ -721,7 +723,8 @@ int np_apply_ex(uint8_t *iat_base, uint8_t *base, const NetPingConfig &in) {
         ov_log("net ping delay: %s", g_status);
         return ND_FAILED;
     }
-    if (g_cfg.fixed) snprintf(g_status, sizeof(g_status), "fixed delay: %d frames in every online battle (net_delay_fixed)", g_cfg.fixed);
+    if (g_cfg.fixed) snprintf(g_status, sizeof(g_status), "on: never under %d frames (net_delay_fixed), up to %d if the ping%s needs it; no online battle yet",
+                              g_cfg.fixed, g_cfg.max, g_cfg.agree ? " or a rival" : "");
     else snprintf(g_status, sizeof(g_status), "on (+%d ms margin + %d%% of the jitter, %d..%d%s%s); no online battle yet", g_cfg.extra_ms,
                   g_cfg.jitter_pct, g_cfg.ultra_ms ? 1 : g_cfg.min, g_cfg.max, g_cfg.agree ? ", agreed with the rivals" : "",
                   g_cfg.ultra_ms ? ", 1 frame with a steady low ping and the short wait rescue" : "");
